@@ -103,8 +103,9 @@ priv fn stamp(a: App, s: Chat, from: u64, to: u64, width: f32) -> u64 {
     if a.choices_ix >= from && a.choices_ix < to {
         h = h.u64(a.answers_of(s).len()).u64(a.step).bool(a.stepless == a.choices_at)
         for p in a.picks { h = h.u64(p.len()) }
-        if a.beat("steps") is .Some((st, way)) { h = h.u64(st + 1).str(way) }
+        if a.paged.moving() { h = h.u64(a.now.to_u64()) }
     }
+    if a.unfolds.any(|u| u.chat == s.id && u.ix >= from && u.ix < to) { h = h.u64(a.now.to_u64()) }
     if !a.root.sel.group.is_none() {
         // What the selection holds of each of its texts, wherever it began; behind another app it
         // greys (`App.active`, the theme's `chosen()`).
@@ -365,7 +366,9 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
             // A message from an agent (`final send`) reads under its name, without the head
             // its text carries for the model (`said_from`).
             let from = said_from(it.text)
-            let (shown, folds) = message_text(it)
+            // On its way open or shut all of it is laid out, cut to what shows.
+            let way = a.unfolding(text_group(s.id, i), false, v.now_ns.to_i64())
+            let (shown, folds) = message_text(if way is .Some(_) { Item { kind: .User, text: it.text.clone(), open: true } } else { it })
             let long = folds > 0
             let opens = if from is .Some(m) { a.chat_ix(m.id) is .Some(_) } else { false }
             let fold = if long || opens { ButtonSize.Xs.metrics(t).pad } else { 0.0 }
@@ -412,7 +415,19 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
                 }
                 v.col("bubble", ui.Box { style: bubble, w: .Hug, max_w: widest, gap: 6.0 }) { mut v =>
                     if from is .Some(m) { from_head(mut v, a, m, t) }
-                    v.col("words", ui.Box { w: .Hug, gap: 6.0, pad: ui.Insets { left: fold } }) { mut v =>
+                    // Its text alone is cut: what is under it goes with its foot.
+                    let all = if a.root.rect(words_in(v.scope_id())) is .Some(b) { b.h } else { 0.0 }
+                    let (cut, tall) = if way is .Some((part, had)) && all > 0.0 {
+                        let less = if had > 0.0 { had } else {
+                            let k = TextInks.plain_as(text, TEXT_LG, SANS)
+                            let some = text_lay(mut v, [TextSpan { text: message_text(Item { kind: .User, text: it.text.clone() }).0 }], k, widest - BUBBLE_PAD_X * 2.0).len()
+                            all * some.to_f32() / text_lay(mut v, [TextSpan { text: shown.clone() }], k, widest - BUBBLE_PAD_X * 2.0).len().to_f32()
+                        }
+                        (v.style(ui.Style { clip_children: true }), ui.Sizing.Fixed { pt: less + (all - less) * part })
+                    } else { (ui.StyleId.none(), ui.Sizing.Hug) }
+                    // As wide as its button is at its widest, so the words stay where they are as it changes.
+                    let least = if long { std.f32.ceil(button_width(mut v, "chevron.down", "Show all $folds lines", .Xs, t)) } else { 0.0 }
+                    v.col("words", ui.Box { w: .Hug, min_w: least, gap: 6.0, pad: ui.Insets { left: fold } }) { mut v =>
                         if !it.images.is_empty() {
                             let chip = text_style(mut v, t, TEXT_SM, SANS, t.muted)
                             let glyph = v.style(ui.Style { color: .Some(t.muted) })
@@ -450,8 +465,13 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
                         if !it.text.is_empty() {
                             let k = TextInks.plain_as(text, TEXT_LG, SANS)
                             let runs: Vec<TextSpan> = [TextSpan { text: shown }]
-                            let _ = text_flow(mut v, "text", runs, k, widest - BUBBLE_PAD_X * 2.0, a.root.sel.cut(text_group(s.id, i), 0), t.selected(), url_msg)
-                            if a.aimed(s, i) is .Some(m) { tell_place(mut v, text_lay(mut v, runs, k, widest - BUBBLE_PAD_X * 2.0), k, m) }
+                            v.col("cut", ui.Box { style: cut, w: .Hug, h: tall }) { mut v =>
+                                v.col("all", ui.Box { w: .Hug }) { mut v =>
+                                    prim.anchor(mut v)
+                                    let _ = text_flow(mut v, "text", runs, k, widest - BUBBLE_PAD_X * 2.0, a.root.sel.cut(text_group(s.id, i), 0), t.selected(), url_msg)
+                                    if a.aimed(s, i) is .Some(m) { tell_place(mut v, text_lay(mut v, runs, k, widest - BUBBLE_PAD_X * 2.0), k, m) }
+                                }
+                            }
                         }
                     }
                     // Its mark lines up with the message's words: the bubble gives the button's
@@ -484,6 +504,7 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
                     // In a subagent, whose answer it was: the person's or its agent's.
                     let by = if !s.parent.is_empty() && ask.state == AskState.Settled { answered_by(a, s, i) } else { "" }
                     let cw = ask_width(mut v, ask.pages, w, t)
+                    if ask.state == AskState.Live && a.paged.moving() { ask.way = .Some(a.paged.at(v.now_ns.to_i64(), ROOM) / PAGE) }
                     // Its choices are one Tab stop; Up and Down go from one to the next.
                     v.col("asked", ui.Box { w: .Hug }) { mut v =>
                         prim.group(mut v, .Some(.Down))
@@ -504,7 +525,7 @@ priv fn one_item(mut v: ui.View<Msg>, a: App, pane: Pane, s: Chat, i: u64, t: Th
             all_keys(mut v, a, text_group(s.id, i), g, i)
         }
         Kind.Tool => tool(mut v, a, s.cwd, it, i, text_group(s.id, i), s.busy && i == s.items.len() - 1, text_width(pane), t),
-        Kind.Thinking => thinking(mut v, it, i, s.busy && !it.done, a.streamed_at(s, i), text_width(pane), a.root.sel, text_group(s.id, i), t),
+        Kind.Thinking => thinking(mut v, a, it, i, s.busy && !it.done, a.streamed_at(s, i), text_width(pane), text_group(s.id, i), t),
         Kind.Notice => {
             if it.detail == "spawn" { return kids_block(mut v, a, s, it, i, text_width(pane), t) }
             if noted(it) { return noted_row(mut v, a, it, i, text_width(pane), t) }
@@ -593,7 +614,7 @@ priv fn text_width(p: Pane) -> f32 {
 /// closed it is one quiet line ("Thought" and its first line) that a click opens. A block with
 /// no text shows nothing. One being written shows to `cut`, a sentence at a time, the newest
 /// (from `fresh`) fading in (`App.streamed_at`).
-priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, stream: (u64, u64), width: f32, sel: prim.Selection, group: ui.Id, t: Theme) {
+priv fn thinking(mut v: ui.View<Msg>, a: App, it: Item, i: u64, live: bool, stream: (u64, u64), width: f32, group: ui.Id, t: Theme) {
     let (cut, fresh) = stream
     let raw = if cut < it.text.len() { it.text[0..it.text.floor_char_boundary(cut)].clone() } else { it.text.clone() }
     let text = plain(raw).trim()
@@ -602,7 +623,9 @@ priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, stream: (u64
     let label = v.style(lit_words(t, ui.Font.sized(TEXT_MD, SANS), t.muted, t.ink))
     let body = text_style(mut v, t, TEXT_MD, SANS, t.muted)
     let rail = v.style(ui.Style { bg: .Some(t.line), corners: .Sharp })
-    v.col_ix(i, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+    let way = if live { Option<(f32, f32)>.None } else { a.unfolding(group, false, v.now_ns.to_i64()) }
+    let box = unfolds(mut v, a, way, STEP_H, v.scope_id().index(i).child("text"), 8.0)
+    v.col_ix(i, box) { mut v =>
         if !live {
             // The line less its glyph, its word, the chevron and the gaps between them.
             let room = width - 14.0 - v.measure_text("Thought", ui.Font.sized(TEXT_MD, SANS)) - 6.0 * 3.0 - 12.0
@@ -614,16 +637,17 @@ priv fn thinking(mut v: ui.View<Msg>, it: Item, i: u64, live: bool, stream: (u64
                 icon(mut v, "chevron", if it.open { "chevron.down" } else { "chevron.right" }, t.muted, box: 12.0, pt: 9.0, weight: 2, hover: .Some(t.ink))
             }
         }
-        if live || it.open {
+        if live || it.open || way is .Some(_) {
             let shown = if live { last_paragraph(text) } else { text }
             // Selectable as a reply is: the row takes the presses over it.
             let g = v.scope_id().child("text")
             v.row("text", ui.Box { style: if live { ui.StyleId.none() } else { appear(mut v) }, w: .Fill, gap: 12.0, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                prim.anchor(mut v)
                 v.rect("rail", ui.Box { style: rail, w: .Fixed { pt: 1.0 }, h: .Fill })
                 let from = if live { fresh_in(raw, shown, fresh) } else { NO_FRESH }
-                let _ = flow_fading(mut v, "body", [TextSpan { text: shown }], TextInks.plain_as(body, TEXT_MD, SANS), width - 17.0, sel.cut(group, 0), t.selected(), url_msg, from)
+                let _ = flow_fading(mut v, "body", [TextSpan { text: shown }], TextInks.plain_as(body, TEXT_MD, SANS), width - 17.0, a.root.sel.cut(group, 0), t.selected(), url_msg, from)
             }
-            prim.select_input(mut v, sel, group, g, i, press)
+            prim.select_input(mut v, a.root.sel, group, g, i, press)
         }
     }
 }

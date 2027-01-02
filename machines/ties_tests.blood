@@ -548,6 +548,7 @@ test "a chat whose link is lost is not said to work, and its own row says so aga
     a.tie_line("ssh://mini", "m1\t${record("user", "build it")}")
     assert a.chats[a.current].busy
     a.tie_lost("ssh://mini")
+    a.say_lost("ssh://mini")
     let s = a.chats[a.current]
     assert !s.busy && send_mark(a, a.chats.find_index(|x| x.id == s.id) ?? 0) == "arrow.up" && s.status() != Status.Working && !draft_hint(a, s, Agent.Claude).contains("Esc")
     // Escape there stops nothing, now or once the link is back.
@@ -821,4 +822,119 @@ test "a subagent on a machine this window has not added stays with its agent as 
     a.hosts = []
     a.drop_untied()
     assert !a.chats.any(|c| c.id == "k" || c.id == "b")
+}
+
+test "a quiet link is asked for a sign while the person looks, never one with more to write or an answer owed" {
+    let l = Link { joined: true, heard: 1000 }
+    listen(mut l, 1000 + QUIET_MOST - 1)
+    assert l.owed == 0 && l.outbox.len() == 0
+    listen(mut l, 1000 + QUIET_MOST)
+    assert l.owed == 1000 + QUIET_MOST + SIGN_WAIT && (l.outbox.to_str() ?? "") == "build\t0\n"
+    l.outbox.clear()
+    listen(mut l, 1000 + QUIET_MOST * 2)
+    assert l.outbox.len() == 0
+    let b = Link { joined: true, heard: 1000 }
+    b.outbox.push_str("image")
+    listen(mut b, 1000 + QUIET_MOST)
+    assert b.owed == 0
+    let c = Link { joined: true, heard: 1000, checked: true }
+    listen(mut c, 1000 + QUIET_MOST)
+    assert c.owed == 0
+}
+
+test "a machine that did not answer is tried within a quarter of a minute while the person looks, one that refused only when asked" {
+    assert retry_seen(100 + retry_wait(1), 100) == 100 + retry_wait(1)
+    assert retry_seen(100 + retry_wait(9), 100) == 100 + SEEN_RETRY
+    assert retry_seen(NEVER, 100) == NEVER
+    // Nothing is to be done about the first, so it raises no alarm.
+    let (note, failed) = link_lost(false, "timed out\n", "mini")
+    assert LinkSaid { note, failed }.passes()
+    let (why, bad) = link_lost(false, "Permission denied (publickey).\n", "mini")
+    assert bad && !LinkSaid { note: why, failed: bad }.passes()
+}
+
+test "what nobody asked for runs only on a machine whose link holds, and what did not come of it comes once it does" {
+    let a = tied_on_mini()
+    a.hosts = ["ssh://mini"]
+    a.linked = ["ssh://mini"]
+    assert a.runs_there("/w") && a.runs_there("ssh://mini/home/v/api") && a.runs_there("ssh://other/w")
+    a.pictures = [Picture { chat: "m1", item: 1, dest: "d.png", at: "ssh://mini/d.png", fetch: true, wait: Waited { asked_at: 5 } }]
+    assert a.next_fetch() == .Some(0)
+    a.tie_lost("ssh://mini")
+    // Being made again: its turn waits; there is none: it is said.
+    a.ties[0].note = "Connecting to mini…"
+    assert !a.runs_there("ssh://mini/home/v/api") && a.next_fetch() is .None
+    a.ties[0].failed = true
+    assert a.next_fetch() is .None
+    // Said, a picture may say it too.
+    a.say_lost("ssh://mini")
+    assert a.next_fetch() == .Some(0)
+    a.pictures[0].fetch = false
+    a.pictures[0].wait.fail("The machine could not be reached.", 6)
+    let _ = mini_again(mut a)
+    assert a.pictures[0].fetch && a.pictures[0].wait.is_pending()
+}
+
+/// A window tied to mini whose chat m1, in view, works as the link is lost at 100.
+priv fn lost_at_work() -> App {
+    let a = tied_on_mini()
+    a.now = 100
+    a.chats[a.current].busy = true
+    a.chats[a.current].since = 50
+    a.tie_lost("ssh://mini")
+    a.ties[0].note = "Lost mini, connecting again…"
+    a
+}
+
+test "a link lost and back before long is never seen: no card, its chat at work and its row whole" {
+    let a = lost_at_work()
+    let c = a.current
+    for at in [LINK_QUIET, LOSS_QUIET - 1] {
+        a.now = 100 + at
+        let _ = a.note_links(a.now)
+        assert a.link_shows("ssh://mini") is .None && a.chats[c].busy && !a.seems_away(c) && !a.lost(c) && a.unsaid("ssh://mini")
+        // What runs by itself does not take it for there.
+        assert a.away(c) && !a.runs_there("ssh://mini/w")
+        a.ties[0].note = "mini does not answer. Trying again…"
+        a.ties[0].failed = true
+    }
+    a.ties[0].note = ""
+    a.ties[0].failed = false
+    a.tie_join("ssh://mini")
+    a.tie_line("ssh://mini", tie_row("m1", "/home/v/api", true))
+    a.tie_line("ssh://mini", WHOLE)
+    tie_log(mut a, [record("user", "go")])
+    let _ = a.note_links(a.now)
+    assert !a.unsaid("ssh://mini") && a.link_shows("ssh://mini") is .None && !a.away(c)
+}
+
+test "a lost link is said at once to a message sent there, and to a press that asks the machine" {
+    let a = lost_at_work()
+    a.chats[a.current].draft.set("and then")
+    a.send()
+    a.now += LINK_QUIET
+    let _ = a.note_links(a.now)
+    assert !a.unsaid("ssh://mini") && a.seems_away(a.current) && !a.chats[a.current].busy && waiting_in(a) == ["and then"]
+    let _ = a.note_links(a.now + LINK_QUIET)
+    assert a.link_shows("ssh://mini") is .Some(_)
+    let b = lost_at_work()
+    b.stop()
+    assert !b.unsaid("ssh://mini") && b.lost(b.current) && !b.outbox.any(|l| l.starts_with("stop\t"))
+    // A chat with no copy here has nothing else to show.
+    let d = lost_at_work()
+    d.chats[d.current].whole = false
+    assert d.note_links(d.now) && !d.unsaid("ssh://mini")
+}
+
+test "a link lost for long is said, and what a card says stays a second" {
+    let a = lost_at_work()
+    let _ = a.note_links(a.now)
+    a.now = 100 + LOSS_QUIET
+    assert a.note_links(a.now) && a.link_shows("ssh://mini") is .Some(_) && a.lost(a.current) && !a.chats[a.current].busy
+    a.ties[0].note = ""
+    a.ties[0].whole = true
+    a.now += LINK_QUIET / 2
+    assert !a.note_links(a.now) && a.link_shows("ssh://mini") is .Some(_)
+    a.now += LINK_QUIET / 2
+    assert a.note_links(a.now) && a.link_shows("ssh://mini") is .None
 }

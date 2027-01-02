@@ -15,16 +15,19 @@ struct MachinesView: View {
                     Welcome { adding = .ssh }
                         .padding(.vertical, 32)
                 } else {
-                    NavigationLink(value: Route.everywhere) {
-                        let news = model.everywhereNews
-                        Row(symbol: "tray.full", title: "All Chats", detail: model.kept.count == 1 ? "" : "\(min(model.kept.count, 8)) machines") {
-                            if news.working > 0 { Text("\(news.working)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); Spinner() }
-                            else if news.ended > 0 { Text("\(news.ended)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); if news.failed { FailedMark() } else { DoneDot() } }
-                            Mark(symbol: "chevron.right")
+                    // In two columns this list is a level over All Chats.
+                    if !model.wide {
+                        NavigationLink(value: Route.everywhere) {
+                            let news = model.everywhereNews
+                            Row(symbol: "tray.full", title: "All Chats", detail: model.kept.count == 1 ? "" : "\(min(model.kept.count, 8)) machines") {
+                                if news.working > 0 { Text("\(news.working)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); Spinner() }
+                                else if news.ended > 0 { Text("\(news.ended)").font(Face.secondary.monospacedDigit()).foregroundStyle(Ink.muted); if news.failed { FailedMark() } else { DoneDot() } }
+                                Mark(symbol: "chevron.right")
+                            }
                         }
+                        .buttonStyle(RowStyle())
+                        .padding(.top, 8)
                     }
-                    .buttonStyle(RowStyle())
-                    .padding(.top, 8)
                     SectionLabel(text: "Used before").padding(.horizontal, Space.column).padding(.top, 8).padding(.bottom, 6)
                     ForEach(shown) { m in
                         NavigationLink(value: Route.machine(m.address)) {
@@ -45,7 +48,7 @@ struct MachinesView: View {
                     .accessibilityHint("Adds a machine reached through \(p.title)")
                 }
                 if model.kept.isEmpty {
-                    Text("OrbStack and Boat machines live on a Mac: connect this phone to that Mac, and add it on the machine's page in Final there.")
+                    Text("OrbStack and Boat machines live on a Mac: connect this \(thisDevice) to that Mac, and add it on the machine's page in Final there.")
                         .font(Face.secondary).foregroundStyle(Ink.muted)
                         .padding(.horizontal, Space.column).padding(.top, 12)
                 }
@@ -60,7 +63,7 @@ struct MachinesView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showKey = true } label: { Image(systemName: "key.horizontal") }
-                    .accessibilityLabel("This iPhone's key")
+                    .accessibilityLabel("This \(thisDevice)'s key")
             }
         }
         .task { await model.measureAll() }
@@ -201,7 +204,7 @@ struct AddMachine: View {
                     Text("Connects to \(r.bare) port \(r.port) as \(r.user.isEmpty ? "root" : r.user)\(r.path.isEmpty ? "" : ", in \(r.path)").")
                         .font(Face.secondary).foregroundStyle(Ink.muted)
                 }
-                Text(provider == .tailscale ? "With the Tailscale app on, this iPhone reaches your devices by name. Final signs in with this iPhone's own key: add it on the machine first." : "Final signs in with this iPhone's own key, never a password: add it to the machine's ~/.ssh/authorized_keys first.")
+                Text(provider == .tailscale ? "With the Tailscale app on, this \(thisDevice) reaches your devices by name. Final signs in with this \(thisDevice)'s own key: add it on the machine first." : "Final signs in with this \(thisDevice)'s own key, never a password: add it to the machine's ~/.ssh/authorized_keys first.")
                     .font(Face.secondary).foregroundStyle(Ink.muted)
                 KeyLine()
                 Spacer()
@@ -222,7 +225,7 @@ struct AddMachine: View {
     private func take() {
         guard let key = model.add(text, provider: provider) else { return }
         dismiss()
-        model.path = [.machine(key)]
+        model.visit(key)
     }
 }
 
@@ -233,7 +236,7 @@ struct KeyLine: View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("THIS IPHONE'S KEY").font(Face.micro).foregroundStyle(Ink.muted)
+                    Text("THIS \(thisDevice.uppercased())'S KEY").font(Face.micro).foregroundStyle(Ink.muted)
                     Spacer()
                     CopyButton(text: line)
                     ShareLink(item: line) { Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.muted).frame(width: Tall.small, height: Tall.small).contentShape(Finger()) }
@@ -251,7 +254,7 @@ struct DeviceKeySheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Final made this key on this iPhone and keeps it in the Keychain; it never leaves the device. A machine lets this iPhone in once its public half is a line of ~/.ssh/authorized_keys there.")
+            Text("Final made this key on this \(thisDevice) and keeps it in the Keychain; it never leaves the device. A machine lets this \(thisDevice) in once its public half is a line of ~/.ssh/authorized_keys there.")
                 .font(Face.line).foregroundStyle(Ink.muted)
             KeyLine()
             VStack(alignment: .leading, spacing: 4) {
@@ -261,7 +264,7 @@ struct DeviceKeySheet: View {
             Spacer()
         }
         .padding(Space.column)
-        .sheetPage("This iPhone's Key", detents: [.medium]) { dismiss() }
+        .sheetPage("This \(thisDevice)'s Key", detents: [.medium]) { dismiss() }
     }
 }
 
@@ -284,11 +287,11 @@ struct LinkNote: View {
             // One that is not lasting says it is trying again, and does.
             if !lasting { AlertCard(title: why) } else { AlertCard(title: why) {
                 Button("Try Again", action: retry).buttonStyle(.final(.outline, small: true))
-                if why.contains("refused") { ShareLink(item: KeyStore.publicLine()) { Text("Share This iPhone's Key") }.buttonStyle(.final(.outline, small: true)) }
+                if why.contains("refused") { ShareLink(item: KeyStore.publicLine()) { Text("Share This \(thisDevice)'s Key") }.buttonStyle(.final(.outline, small: true)) }
             } }
         case let .newHost(name, print, _):
             let _ = Debug.trustOnce(machine, retry)
-            AlertCard(kind: .info, title: "\(name) is new to this iPhone: trust it once.", detail: "Its key is \(print). Check it on the machine with:", raw: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
+            AlertCard(kind: .info, title: "\(name) is new to this \(thisDevice): trust it once.", detail: "Its key is \(print). Check it on the machine with:", raw: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
                 Button("Trust \(name)") {
                     machine.trust()
                     retry()

@@ -40,6 +40,15 @@ Machines
 
 - A machine only this Mac reaches, one of its OrbStack or behind a jump host, can be added to your other computers too:
   they go to it through this Mac while it is awake. One that is stopped is not started by that.
+- A change of network or a lost link is noticed in about ten seconds while you look at Final, and mended by itself. One
+  that is back within half a minute shows nothing at all; one that lasts, or that a message of yours waits for, is said
+  in one calm line, with nothing red. A machine that did not answer is tried again every quarter of a minute.
+- A chat of another machine opens with its messages at once, with no empty moment first.
+- A message sent as the network drops and comes back reaches the agent once: what the old link still delivers does not
+  count. From the phones as well.
+- A machine that does not answer no longer holds up the files and branches of the others, and Final never starts a stopped
+  one to look at a folder. A picture that did not come from a machine comes once it answers.
+- What an agent has said stays when Final's server there is stopped in the middle of a reply.
 
 Subagents on other machines
 
@@ -62,6 +71,10 @@ Phones
   was compacted opens to the hand-over.
 - On Android a chat that asked you something says that it needs you until you answer, also once you have opened it.
 - On both phones the pictures and files in a subagent's reply show and open when it works on another machine.
+- Final is an iPad app too, and fits an iPhone Duo opened: every chat of every machine on the left, grouped by project,
+  the open one on the right. Machines are a row over the list. Narrow or folded, it is the iPhone's one column.
+- With a keyboard on an iPad or iPhone: Return sends or takes the first row of a list, Shift+Return is a new line, ⌘N a
+  new chat, ⌘. stops.
 - iPhone: the message field and its / and @ lists have the phone's own soft corners, one inset on every side and a round
   Send, which is only a faint arrow while there is nothing to send.
 
@@ -70,6 +83,8 @@ Small things
 - A chat opened from a search by a line said in it opens at that line, its words selected, however far back it is.
 - The @ list finds a file by small letters in any alphabet and without its accents: "resume" finds "Résumé".
 - A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
+- What moves no longer jumps: a message you send lifts the chat and comes to rest, a working turn grows without a hitch,
+  the sidebar's rows close to the end, and a question's page turned back half way goes back from where it is.
 
 ## 0.2.0 (2026-12-31)
 

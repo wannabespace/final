@@ -126,7 +126,7 @@ with no overshoot). A spring's `duration` is not when it ends: measured, a 0.2 s
 | `SWIFT` | `Spring { 0.20, 0.0 }` | about 160 ms | what travels among its siblings (toasts, tabs, rows), structure the pointer changed (groups splitting, closing, evening, taking a drop; the sidebar), a progress bar's fill |
 | `ROOM` | `Spring { 0.22, 0.0 }` (as today) | 180 ms | a slot that makes room in the flow (cards over the composer, archive, notice) |
 | (`motion.MORPH`) | `Spring { 0.30, 0.16 }`, exit `{ 0.27, 0.08 }` | a slight overshoot | the same, only if the owner picks Natural (section 11); not written in the kit until then |
-| `GROW_NS` | 140 ms cubic ease-out (as today) | | the working turn's slots |
+| `GROW_NS` | 140 ms cubic ease-out | | the phones' working turn; the Mac's slots are on `SWIFT`, which keeps its speed |
 | `STEP`, `HOLD`, the step counts | as today | | the pixel beats |
 | `RISE` | `SPACE_2` (4 pt) | | how far a surface comes from its control |
 | `LAND_DY` | 6 pt (as today, moved here from `view/motion.blood`) | | a message or a toast landing |
@@ -310,8 +310,8 @@ since `ui` fades only that one; the panel inside moves and fades with it. Verify
 |---|---|---|
 | **Title strip** (title, model, agents and schedules buttons) | a renamed title rolls (a beat); the rest at once | as today |
 | **Composer** | lifts on `ROOM` for cards; grows with typing at once; the dock and dawn set pieces | as today, but a new chat a key opened (⌘N, ⇧⌘N, ⌘P from a started chat) is whole on its first frame: no dawn, no travel. A draft's row in the sidebar still opens on `ROOM`: at once it would drop every row under it 46 pt in one frame. |
-| **Transcript**: message lands, reply blocks, sentences, the working turn's slots, folded runs | `land`, `appear`, `GROW_NS` slots | **as today**. This is the best motion Final has; nothing in Rex bears on it. |
-| **Question card** | pages slide in `SLIDE_STEPS` | as today |
+| **Transcript**: message lands, reply blocks, sentences, the working turn's slots, folded runs | `App.keep_rise`, `appear`, slots on `SWIFT` | one spring each: what changes on its way goes on from where it is |
+| **Question card** | pages slide on `ROOM` (`App.paged`) | turned back half way it goes on from there |
 | **Focus ring** | at once, only for the keyboard | **still**: Tab is pressed a hundred times a day |
 | **Selection, caret, scroll, jump button** | at once | **still** |
 | **Window behind another app** | ring off, selection greys at once | **still** (Rex also dims at once) |

@@ -30,7 +30,7 @@ struct PairSheet: View {
                 if step == .ask {
                     Button("Pair") { knock() }.buttonStyle(.final(.primary))
                 } else {
-                    Text("Check these digits on the Mac: it adds this iPhone once you see the same there.").font(Face.secondary).foregroundStyle(Ink.muted)
+                    Text("Check these digits on the Mac: it adds this \(thisDevice) once you see the same there.").font(Face.secondary).foregroundStyle(Ink.muted)
                 }
             }
             Spacer()
@@ -65,7 +65,7 @@ struct PairSheet: View {
     private func done() {
         if case .done = step {
             let added = model.kept.map(\.address).filter { !before.contains($0) }
-            if !added.isEmpty { model.path = added.count == 1 ? [.machine(added[0])] : [] }
+            if added.count == 1 { model.visit(added[0]) } else if !added.isEmpty { model.path = model.wide ? model.chats : [] }
         }
         dismiss()
     }

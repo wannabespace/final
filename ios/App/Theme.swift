@@ -60,4 +60,7 @@ enum Space {
     static let row: CGFloat = 44
     static let tall: CGFloat = 56
     static let column: CGFloat = 16
+    /// The most a chat's words and its composer are wide, and the least width that is two columns.
+    static let reading: CGFloat = 720
+    static let columns: CGFloat = 740
 }

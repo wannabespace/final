@@ -2,8 +2,8 @@ namespace final
 
 // The turn going on, in the chat in view, opens and closes its rows rather than popping them:
 // each of its items (a thought, a call, a reply, the working line) is drawn in a slot of its own,
-// clipped to a height that eases to what the item needs as it arrives, changes or goes
-// (`GROW_NS`), so the rows under it are pushed smoothly and a followed transcript stays on its
+// clipped to a height that goes to what the item needs as it arrives, changes or goes
+// (on `SWIFT`, keeping its speed when that changes on the way), so the rows under it are pushed smoothly and a followed transcript stays on its
 // end through it. From a turn at work on, while the window follows the chat on its end in front (`Grown.lively`);
 // otherwise the slots take their items' heights at once, and Reduce Motion draws the turn as
 // before. Its streaming thought comes a sentence at a time (`Streamed`, lib/sentences.blood).
@@ -28,30 +28,44 @@ pub struct Grown {
 }
 
 /// How long the slots stay after their last motion, past the 100 ms of the spinner's steps.
-pub const CALM_NS: i64 = 2 * GROW_NS
+pub const CALM_NS: i64 = 280000000
 
-/// A slot's height: easing from `from` to `to` since `at` (0: at `to`), whether its item
+/// How near its height a slot counts as there, in points.
+priv const GROWN_EPS: f32 = 0.1
+
+/// A slot's height: going from `from` at `speed` points a second to `to` since `at` (0: at `to`), whether its item
 /// drew anything when measured, and whether it is going (the working line, kept while it closes).
 @derive(Copy, Eq, Show)
 pub struct Grow {
     to: f32 = 0.0,
     from: f32 = 0.0,
+    speed: f32 = 0.0,
     at: i64 = 0,
     there: bool = true,
     leaving: bool = false,
 }
 
-/// How tall the slot is at `now`: ease-out (cubic), no overshoot.
-pub fn Grow.now(g: Grow, now: i64) -> f32 {
-    if g.at == 0 || now - g.at >= GROW_NS { return g.to }
-    if now <= g.at { return g.from }
-    let k = (now - g.at).to_f64().to_f32() / GROW_NS.to_f64().to_f32()
-    let e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
-    g.from + (g.to - g.from) * e
+/// Where the slot is at `now` and how fast it goes.
+priv fn Grow.pose(g: Grow, now: i64) -> motion.Pose {
+    if !g.moving(now) { return motion.Pose { x: g.to, v: 0.0 } }
+    motion.sample(SWIFT, g.from, g.speed, g.to, grow_s(now - g.at))
 }
 
-/// Whether the slot is still easing at `now`.
-pub fn Grow.moving(g: Grow, now: i64) -> bool { g.at > 0 && now - g.at < GROW_NS }
+/// How tall the slot is at `now`.
+pub fn Grow.now(g: Grow, now: i64) -> f32 { std.f32.max(0.0, g.pose(now).x) }
+
+/// Whether the slot is still on its way at `now`.
+pub fn Grow.moving(g: Grow, now: i64) -> bool {
+    g.at > 0 && grow_s(now - g.at) < motion.settle_after(motion.segment(SWIFT, g.from, g.speed, g.to), GROWN_EPS)
+}
+
+/// The slot sent to `to` at `now`, from where it is and at the speed it has.
+pub fn Grow.toward(g: Grow, to: f32, now: i64, there: bool) -> Grow {
+    let p = g.pose(now)
+    Grow { to, from: p.x, speed: p.v, at: now, there }
+}
+
+priv fn grow_s(ns: i64) -> f32 { (std.num.max(ns, 0).to_f64() / 1.0e9).to_f32() }
 
 /// No run: a slot drawn on its own in the turn.
 pub const NO_RUN: u64 = 18446744073709551615
@@ -97,20 +111,14 @@ pub fn works_line(s: Chat) -> bool {
     s.busy && !steps_last(s) && echoed && !s.handing()
 }
 
-/// Whether the turn going on in group `p`'s chat `s` is drawn in slots.
+/// Whether the turn going on in group `p`'s chat `s` is drawn in slots: not while its message is on
+/// its way up, which as a slot would be another box, and there at once.
 pub fn App.grows(a: App, p: Pane, s: Chat) -> bool {
-    p.focused && !a.still && a.grown.ready && a.grown.chat == s.id && (s.busy || a.now - a.grown.calm < CALM_NS)
+    p.focused && !a.still && a.beat("landed") is .None && a.grown.ready && a.grown.chat == s.id && (s.busy || a.now - a.grown.calm < CALM_NS)
 }
 
-/// Whether slot `sl` is drawn at its item's own height whatever it was: a message just sent,
-/// and the working line rising with it, which come up from the composer on their own motion.
-priv fn App.unslotted(a: App, s: Chat, sl: TurnSlot) -> bool {
-    if sl.work {
-        let n = s.items.len()
-        return n > 0 && s.items[n - 1].kind == Kind.User && a.beat("landed") is .Some((_, at)) && at == "${n - 1}"
-    }
-    !sl.group && s.items[sl.ix].kind == Kind.User
-}
+/// Whether slot `sl` is drawn at its item's own height whatever it was: a message of the person's.
+priv fn unslotted(s: Chat, sl: TurnSlot) -> bool { !sl.work && !sl.group && s.items[sl.ix].kind == Kind.User }
 
 /// The space over slot `sl` of the turn: a run's lines `RUN_GAP` apart, everything else
 /// `TURN_GAP`, none over the first that draws anything; `any` and `run_any` say whether a slot
@@ -147,7 +155,7 @@ priv fn grown_items(mut v: ui.View<Msg>, a: App, p: Pane, s: Chat, from: u64, n:
             let row = g.rows.lookup(sl.key)
             let there = if row is .Some(r) { r.there } else { true }
             let pad = if there { slot_pad(sl, any, run_any) } else { 0.0 }
-            let bare = a.unslotted(s, sl)
+            let bare = unslotted(s, sl)
             let h: ui.Sizing = if row is .Some(r) && !r.there { .Fixed { pt: 0.0 } } else if bare || !fixed { .Hug } else if row is .Some(r) { .Fixed { pt: r.now(a.now) } } else { .Fixed { pt: a.room_had(sl) } }
             let style = if bare { ui.StyleId.none() } else if row is .None && fixed { opening } else { clip }
             v.col(sl.key, ui.Box { style, w: .Fill, h, pad: ui.Insets { top: pad } }) { mut v =>
@@ -246,12 +254,12 @@ pub fn App.keep_grown<Msg>(mut a: App, scene: ui.Scene<Msg>, id: ui.Id, now: i64
             continue
         }
         keys.push(sl.key.clone())
-        let next = if !eases || a.unslotted(s, sl) {
+        let next = if !eases || unslotted(s, sl) {
             Grow { to, from: to, there }
         } else if was is .Some(g) {
-            if g.leaving { Grow { to, from: g.now(now), at: now, there } }
+            if g.leaving { g.toward(to, now, there) }
             else if std.f32.abs(g.to - to) < 0.5 && g.there == there { g }
-            else { Grow { to, from: g.now(now), at: now, there } }
+            else { g.toward(to, now, there) }
         } else if sl.group {
             // A run folding as its turn ends: its line takes the room its calls had, and gives it back.
             Grow { to, from: a.room_had(sl), at: now, there }
@@ -265,7 +273,7 @@ pub fn App.keep_grown<Msg>(mut a: App, scene: ui.Scene<Msg>, id: ui.Id, now: i64
     for k in gone {
         let g = a.grown.rows.lookup(k) ?? Grow {}
         if k == "working" && eases && g.there && g.now(now) > 0.5 && !g.leaving {
-            a.grown.rows.insert(k.clone(), Grow { to: 0.0, from: g.now(now), at: now, leaving: true })
+            a.grown.rows.insert(k.clone(), Grow { leaving: true, ..g.toward(0.0, now, true) })
             changed = true
             continue
         }
@@ -309,6 +317,68 @@ pub fn App.keep_floor<Msg>(mut a: App, scene: ui.Scene<Msg>, id: ui.Id, chat: st
     }
     a.floor.view = if a.floor.tall == a.window_h { std.f32.max(a.floor.view, a.transcript.view) } else { a.transcript.view }
     a.floor.tall = a.window_h
+}
+
+/// How far a transcript is in being lifted by a message just sent.
+@derive(Copy, Eq, Show)
+pub enum Lift {
+    /// It is not.
+    No,
+    /// The message is new: the next frame lays it out with the lines where they are, `shown` the frame before it.
+    First { shown: u64 },
+    /// It goes up by what the message added.
+    On,
+}
+
+/// Has the message that just came into chat `s` lift the transcript followed on its end.
+pub fn App.lift(mut a: App, s: Chat) {
+    if !a.still && a.lift == Lift.No && a.risen_of == s.id && a.transcript.follow { a.lift = .First { shown: 0 } }
+}
+
+/// Lays the transcript `id` out on its end in the next frame, and one a message just came into where it
+/// is: what the composer gives back in that very frame is known only once it is drawn.
+pub fn App.pin_next<Msg>(mut a: App, mut scene: ui.Scene<Msg>, id: ui.Id) {
+    if !a.transcript.follow { return }
+    if a.lift is .First { shown: _ } && a.risen_of == a.chats[a.current].id {
+        // By way of the top: one already sent past its end is too far for a point to count.
+        let y = a.transcript.y
+        prim.pin_at(mut scene, id, mut a.transcript, 0.0)
+        prim.pin_at(mut scene, id, mut a.transcript, y)
+        a.lift = .First { shown: scene.shown_ns }
+    } else if !a.transcript.pinned { prim.pin_end(mut scene, id, mut a.transcript) }
+}
+
+/// Lifts transcript `id` from where the frame just drawn has it. Followed on its end, it counts for as
+/// tall as it reached, and then for what was added on `ROOM`: its lines go up as the message comes from
+/// under the composer, and not by its height in one frame. The working line, which comes with the echo,
+/// lengthens the same way and does not start another. True while it goes.
+pub fn App.keep_rise<Msg>(mut a: App, scene: ui.Scene<Msg>, id: ui.Id, chat: str) -> bool {
+    let (.Some(view), .Some(col)) = (scene.rect_of(id), scene.rect_of(id.child("center").child("column"))) else { return false }
+    if a.risen_of != chat || std.f32.abs(a.risen_w - col.w) >= 0.5 || !a.transcript.follow {
+        a.lift = .No
+        a.risen_of = chat.clone()
+        a.risen_w = col.w
+        return false
+    }
+    match a.lift {
+        .No => return false,
+        .First { shown } => {
+            if shown == 0 || shown == scene.shown_ns { return false }
+            a.risen = prim.Sprung.rest(view.y - col.y + view.h)
+            a.lift = .On
+        }
+        .On => {}
+    }
+    // From where the frame just read showed it, not the one before.
+    a.risen.clock = scene.shown_ns.to_i64()
+    a.risen.aim(col.h, ROOM)
+    if !a.risen.frame(scene.shown_ns.to_i64(), scene.now_ns.to_i64(), ROOM) {
+        // The line its echo brings is still to come.
+        if a.beat("landed") is .None { a.lift = .No }
+        return false
+    }
+    a.land_end = true
+    true
 }
 
 /// No cut: a thought shown whole.

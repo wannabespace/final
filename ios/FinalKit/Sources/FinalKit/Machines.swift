@@ -63,6 +63,9 @@ public struct Remote: Equatable, Hashable, Sendable, Codable {
     }
 }
 
+/// What the app runs on, as its sentences call it: "iPhone" or "iPad", set once as it starts.
+public nonisolated(unsafe) var thisDevice = "iPhone"
+
 /// Where machines come from on a phone. The Mac's providers list their machines by running a
 /// command on the Mac (`tailscale status`, `orb list`, `boat list`); a phone has none of those,
 /// so here a provider is a way to reach a machine you name.
@@ -71,7 +74,7 @@ public enum Provider: String, CaseIterable, Sendable, Codable {
 
     public var title: String { self == .ssh ? "SSH" : "Tailscale" }
     public var symbol: String { self == .ssh ? "terminal" : "network" }
-    public var about: String { self == .ssh ? "Any host this iPhone can reach" : "A device of your tailnet, by name" }
+    public var about: String { self == .ssh ? "Any host this \(thisDevice) can reach" : "A device of your tailnet, by name" }
     public var placeholder: String { self == .ssh ? "user@host:port" : "device name" }
 }
 
@@ -137,7 +140,7 @@ public struct Typed: Equatable, Sendable {
         if !jump.isEmpty { add.append("a jump host") }
         if add.isEmpty && !opts { return "" }
         let what = add.isEmpty ? "its options" : add.joined(separator: " and ")
-        return "This iPhone connects with its own key and no ssh config: \(r.name) is reached without \(what)."
+        return "This \(thisDevice) connects with its own key and no ssh config: \(r.name) is reached without \(what)."
     }
 }
 
@@ -148,7 +151,7 @@ public func trouble(_ out: String, _ name: String) -> String {
     if s.contains("\"code\":\"not_found\"") { return "\(name) is gone from Boat." }
     if s.contains("final-asleep") || s.contains("machine_not_running") { return "\(name) is stopped: start it from the Mac." }
     if s.contains("host key has changed") || s.contains("identification has changed") { return "\(name)'s host key has changed: check why before trusting it again." }
-    if s.contains("permission denied") || s.contains("refused this iphone") || s.contains("allauthenticationoptionsfailed") { return "\(name) refused this iPhone's key: add it to ~/.ssh/authorized_keys there." }
+    if s.contains("permission denied") || s.contains("refused this \(thisDevice.lowercased())") || s.contains("allauthenticationoptionsfailed") { return "\(name) refused this \(thisDevice)'s key: add it to ~/.ssh/authorized_keys there." }
     if s.contains("could not resolve") || s.contains("nodename nor servname") || s.contains("no address") || s.contains("unknown host") { return "No machine is named \(name)." }
     if s.contains("timed out") || s.contains("timeout") || s.contains("no route to host") || s.contains("network is unreachable") || s.contains("connection refused") || s.contains("connection reset") || s.contains("closed") || s.contains("eof") { return "\(name) does not answer; trying again." }
     if s.contains("glibc_") { return "\(name)'s Linux is too old for Final (it needs glibc 2.34)." }
@@ -158,7 +161,7 @@ public func trouble(_ out: String, _ name: String) -> String {
 
 /// Whether a failure will not mend by trying again: only a person can fix it.
 public func lasting(_ trouble: String) -> Bool {
-    trouble.contains("refused this iPhone") || trouble.contains("host key has changed") || trouble.contains("is new to this iPhone") || trouble.contains("No machine is named") || trouble.contains("Final is not on") || trouble.contains("is stopped: start it") || trouble.contains("is gone from Boat")
+    trouble.contains("refused this \(thisDevice)") || trouble.contains("host key has changed") || trouble.contains("is new to this \(thisDevice)") || trouble.contains("No machine is named") || trouble.contains("Final is not on") || trouble.contains("is stopped: start it") || trouble.contains("is gone from Boat")
 }
 
 public func lastLine(_ out: String) -> String {

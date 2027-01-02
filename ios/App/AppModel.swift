@@ -9,13 +9,17 @@ enum Route: Hashable, Codable {
     case chat(String, String)
     /// Every chat of every machine kept, each saying where it is from.
     case everywhere
+    /// The machines, as a level of the left column where there are two (never in `path`).
+    case machines
+
+    var isChat: Bool { if case .chat = self { true } else { false } }
 
     /// The machine it is on.
     var machine: String? {
         switch self {
         case let .machine(a): a
         case let .project(a), let .chat(a, _): Remote(address: a)?.machine.address
-        case .everywhere: nil
+        case .everywhere, .machines: nil
         }
     }
 }
@@ -45,6 +49,51 @@ final class AppModel {
     }() {
         didSet { if let d = try? JSONEncoder().encode(path) { UserDefaults.standard.set(d, forKey: "path") } }
     }
+    /// Whether there is room for two columns (an iPad, an iPhone Duo open), set by `RootView`: the chats of
+    /// `path` are the right one's, and the left one is All Chats, or the rest of `path` while `browsing`.
+    private(set) var wide = false
+    /// The left column is at the machines and not at All Chats.
+    var browsing = false
+    var chats: [Route] { path.filter(\.isChat) }
+    private var levels: [Route] { path.filter { !$0.isChat && $0 != .everywhere } }
+
+    /// The levels over All Chats in the left column.
+    var aside: [Route] {
+        get { browsing ? [.machines] + levels : [] }
+        set {
+            browsing = !newValue.isEmpty
+            path = newValue.filter { !$0.isChat && $0 != .machines } + (newValue.last { $0.isChat }.map { [$0] } ?? chats)
+        }
+    }
+
+    /// Between one column and two, as a window is sized or an iPhone Duo opens: the chat on screen stays. In
+    /// one column, what is under it is its own folder.
+    func widen(_ on: Bool) {
+        guard on != wide else { return }
+        wide = on
+        browsing = false
+        if !on, case let .chat(a, _)? = chats.first, let r = Remote(address: a) { path = [.machine(r.machine.address), .project(a)] + chats }
+    }
+
+    /// Opens what a list names: a chat in place of the one on screen, a level over the list.
+    func go(_ r: Route) {
+        if r.isChat { path = path.filter { !$0.isChat } + [r] } else { path = wide ? levels + [r] + chats : path + [r] }
+    }
+
+    /// Shows a machine just added, in the left column where there are two.
+    func visit(_ address: String) {
+        browsing = wide
+        path = [.machine(address)] + (wide ? chats : [])
+    }
+
+    /// Whether chat `id` of machine `m` is open beside the list, or one that it started.
+    func beside(_ m: String, _ id: String) -> Bool {
+        wide && chats.contains { r in
+            guard case let .chat(_, c) = r, r.machine == m else { return false }
+            return c == id || everywhere[m]?.chat(c)?.parent == id
+        }
+    }
+
     /// What a chat not yet started will be made with: its model and its place, by "<project>#<chat>".
     var picks: [String: String] = [:]
     var places: [String: String] = [:]
@@ -110,7 +159,7 @@ final class AppModel {
             guard let self else { return }
             switch out {
             case .added: self.kept = Kept.machines; self.linkEverywhere()
-            case let .gone(address): self.path.removeAll { $0.machine == address }; self.forget(address)
+            case let .gone(address): self.forget(address)
             }
         }
         p.through = { [weak self] id in self.flatMap { m in (Array(m.projects.values) + Array(m.everywhere.values)).first { $0.passes(id) } } }
@@ -195,6 +244,7 @@ final class AppModel {
 
     func forget(_ address: String) {
         if address != Demo.address, let m = kept.first(where: { $0.address == address }) { Usage.shared.machineForget(m.provider) }
+        path.removeAll { $0.machine == address }
         Kept.forget(address)
         kept = Kept.machines
         for (k, p) in projects where p.machine.id == address { p.stop(); projects[k] = nil }

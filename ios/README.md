@@ -1,4 +1,4 @@
-# Final for iPhone
+# Final for iPhone and iPad
 
 Your chats, in your pocket. The phone connects to your own machine over SSH, with nothing in between.
 
