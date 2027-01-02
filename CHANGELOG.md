@@ -9,8 +9,9 @@ The command line
 - `final status`, `set`, `send`, `stop`, `read` and `chat --id` take any chat by its id or name, `final schedule --for`
   another agent's schedules, and `final archive` and `final restore` put one away and back. A subagent still reaches
   only what it started.
-- `final spawn --on any` lets Final choose where a subagent works: this machine or one you gave the project, whichever is
-  free and has the fewest chats at work. It says where and why, starts nothing and never takes a machine that costs money.
+- `final spawn --on` is `final spawn --machine`, as in `final machines`. `--machine best` lets Final choose where a
+  subagent works: this machine or one you gave the project, whichever is free and has the fewest chats at work. It says
+  where and why, starts nothing and never takes a machine that costs money.
 
 Your chats are kept at once
 
