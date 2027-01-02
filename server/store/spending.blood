@@ -1,25 +1,29 @@
 namespace final
 
-// What the person's chats on this machine used, by day and model: the person's own spending, shown to
+// What the person's chats on this machine used, by day, project and model: the person's own spending, shown to
 // them by the window (`settings/spending.blood` there) and sent nowhere. It is not what Final tells its developer
 // (usage/usage.blood), which knows nothing of this. The numbers are the store's own records, read as they are
 // asked for by a process of its own (`final --spent`), so the server's loop never waits for them and
 // nothing is kept twice: a turn's end is its CLI's result line, which has what each model used, and the
 // `at` record after it says when.
 
-/// What one model used on one day: whose CLI ran it, its turns (each turn once, at the model that did most
-/// of it), its tokens with the cached part as the meter counts them, and its cost where the CLI gives one.
+/// What one model used in one project on one day: whose CLI ran it, the project's folder there (`Chat.home`), its
+/// turns (each turn once, at the model that did most of it), and its tokens by what they are paid at: input that is
+/// new, read from the cache, written to it (for an hour apart: it costs more), and output. No CLI's own sum is taken:
+/// the window reckons them all from one list (`App.cost_of`).
 @derive(Eq, Show)
-pub struct Spent { day: u64 = 0, agent: Agent = Agent.Claude, model: str, turns: u64 = 0, tokens: u64 = 0, cached: u64 = 0, cost: f64 = 0.0, priced: bool = false }
+pub struct Spent { day: u64 = 0, agent: Agent = Agent.Claude, model: str, home: str = "", turns: u64 = 0, input: u64 = 0, cached: u64 = 0, wrote: u64 = 0, hour: u64 = 0, output: u64 = 0 }
 
-/// Adds `o` to the row of `all` with its day, CLI and model, else as a row of its own.
-pub fn add_spent(mut all: Vec<Spent>, o: Spent) {
-    let .Some(k) = all.find_index(|x| x.day == o.day && x.agent == o.agent && x.model == o.model) else { return all.push(o.clone()) }
-    all[k].turns += o.turns
-    all[k].tokens += o.tokens
-    all[k].cached += o.cached
-    all[k].cost += o.cost
-    all[k].priced = all[k].priced || o.priced
+pub fn Spent.tokens(s: Spent) -> u64 { s.input + s.cached + s.wrote + s.hour + s.output }
+
+/// Counts what `o` used into `s`.
+pub fn Spent.add(mut s: Spent, o: Spent) {
+    s.turns += o.turns
+    s.input += o.input
+    s.cached += o.cached
+    s.wrote += o.wrote
+    s.hour += o.hour
+    s.output += o.output
 }
 
 /// What a result line `json` of CLI `agent` says each model used since the last one: none of a turn that
@@ -32,14 +36,18 @@ priv fn spent_of(bytes: [u8], agent: Agent) -> Vec<Spent> fails { std.json.Bad }
     let out: Vec<Spent> = []
     let c = std.json.Cursor.new(bytes)
     if c.str_or("type", "")? != "result" { return out }
-    let priced = c.opt_field("total_cost_usd")? is .Some(_)
+    // How much of what was written to the cache is kept an hour: the turn says it, and a later Claude Code each model too.
+    let kept: u64 = 0
+    if c.opt_field("usage")? is .Some(u) { if u.opt_field("cache_creation")? is .Some(w) { if w.kind()? == std.json.Kind.Object { kept = w.u64_or("ephemeral_1h_input_tokens", 0)? } } }
     let .Some(models) = c.opt_field("model_usage_since_last_result")? else { return out }
     while models.next_field()? is .Some(f) {
-        let model = f.key_str()?
+        // "claude-opus-5-6[1m]" is the same model with a longer context.
+        let name = f.key_str()?
         let m = f.value
-        let cached = m.u64_or("cacheReadInputTokens", 0)?
-        let tokens = m.u64_or("inputTokens", 0)? + cached + m.u64_or("cacheCreationInputTokens", 0)? + m.u64_or("outputTokens", 0)?
-        if tokens > 0 { out.push(Spent { agent, model, tokens, cached, cost: if priced { m.f64_or("costUSD", 0.0)? } else { 0.0 }, priced }) }
+        let wrote = m.u64_or("cacheCreationInputTokens", 0)?
+        let hour = std.num.min(m.u64_or("cacheCreationEphemeral1hInputTokens", kept)?, wrote)
+        let s = Spent { agent, model: name[0..name.find("[") ?? name.len()].clone(), input: m.u64_or("inputTokens", 0)?, cached: m.u64_or("cacheReadInputTokens", 0)?, wrote: wrote - hour, hour, output: m.u64_or("outputTokens", 0)? }
+        if s.tokens() > 0 { out.push(s) }
     }
     out
 }
@@ -57,13 +65,16 @@ pub fn day_in(days: [i64], at: i64) -> Option<u64> {
 /// What the store at `home` says was used on `days`, all its chats together: plain ones, agents, what
 /// they started and archived ones. What a fork copied from its origin is the origin's (its `origin`
 /// record begins its own), a hand-over is no turn but counts, and a turn with no time of its own (from
-/// before `at` records) is left out.
+/// before `at` records) is left out. All of a chat counts to the project it is in now.
 pub fn store_spent(mut db: Sql, days: [i64]) -> Vec<Spent> needs { std.sys.Fs } fails { SqlError } {
     let out: Vec<Spent> = []
     if days.is_empty() { return out }
     let first = days[0]
     // A chat last active before the first day has nothing in them, and one of another machine is that machine's.
-    for id in db.each("SELECT id FROM chats WHERE active >= ? AND cwd NOT LIKE '%://%'", [.Int(first)], { r => r.text(0) })? {
+    for (id, row) in db.each("SELECT id, row FROM chats WHERE active >= ? AND cwd NOT LIKE '%://%'", [.Int(first)], { r => (r.text(0), r.text(1)) })? {
+        let chat = Chat.new(id, "")
+        chat.apply_record(row)
+        let home = chat.home()
         let agent = Agent.Claude
         let handing = false
         let own: u64 = 0
@@ -89,11 +100,10 @@ pub fn store_spent(mut db: Sql, days: [i64]) -> Vec<Spent> needs { std.sys.Fs } 
             let rec = r.text(0)
             let used = spent_in(rec[7..rec.len()], by)
             let most: u64 = 0
-            for i in 0..used.len() { if used[i].tokens > used[most].tokens { most = i } }
+            for i in 0..used.len() { if used[i].tokens() > used[most].tokens() { most = i } }
             for i in 0..used.len() {
-                used[i].day = day
-                if i == most && !hands { used[i].turns = 1 }
-                add_spent(mut out, used[i])
+                let o = Spent { day, home: home.clone(), turns: if i == most && !hands { 1 } else { 0 }, ..used[i].clone() }
+                if out.find_index(|x| x.day == day && x.agent == by && x.model == o.model && x.home == home) is .Some(k) { out[k].add(o) } else { out.push(o) }
             }
         }
     }
@@ -103,23 +113,28 @@ pub fn store_spent(mut db: Sql, days: [i64]) -> Vec<Spent> needs { std.sys.Fs } 
 /// The answer to `spent`: a row's parts one after another, or `failed`.
 pub fn spent_record(rows: [Spent]) -> str {
     let p: Vec<str> = []
-    for r in rows { for x in ["${r.day}", r.agent.command(), r.model.clone(), "${r.turns}", "${r.tokens}", "${r.cached}", "${r.cost}", if r.priced { "yes" } else { "no" }] { p.push(x.clone()) } }
+    for r in rows {
+        p.append_move([r.agent.command(), r.model.clone(), r.home.clone()])
+        for n in [r.day, r.turns, r.input, r.cached, r.wrote, r.hour, r.output] { p.push("$n") }
+    }
     // With nothing used the line has its tab all the same: a bare word is no record to who reads it.
     if p.is_empty() { "spent\t" } else { records("spent", p) }
 }
 
-/// What `spent_record`'s parts say, none when it failed.
+/// How many parts a row has there.
+priv const SPENT_FIELDS: u64 = 10
+
+/// What `spent_record`'s parts say, none when it failed or is no such answer.
 pub fn read_spent(p: Vec<str>) -> Option<Vec<Spent>> {
-    if p == ["failed"] { return .None }
+    if p.len() % SPENT_FIELDS != 0 { return .None }
     let out: Vec<Spent> = []
-    for i in 0..p.len() / 8 {
-        let k = i * 8
-        out.push(Spent { day: p[k].parse_u64() ?? 0, agent: agent_named(p[k + 1]) ?? Agent.Claude, model: p[k + 2].clone(), turns: p[k + 3].parse_u64() ?? 0, tokens: p[k + 4].parse_u64() ?? 0, cached: p[k + 5].parse_u64() ?? 0, cost: real(p[k + 6]), priced: p[k + 7] == "yes" })
+    for i in 0..p.len() / SPENT_FIELDS {
+        let k = i * SPENT_FIELDS
+        let n = [x.parse_u64() ?? 0 for x in p.slice(k + 3, k + SPENT_FIELDS)]
+        out.push(Spent { agent: agent_named(p[k]) ?? Agent.Claude, model: p[k + 1].clone(), home: p[k + 2].clone(), day: n[0], turns: n[1], input: n[2], cached: n[3], wrote: n[4], hour: n[5], output: n[6] })
     }
     .Some(out)
 }
-
-priv fn real(text: str) -> f64 { try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => 0.0 } }
 
 /// The most days one question is about.
 pub const SPENT_DAYS: u64 = 30

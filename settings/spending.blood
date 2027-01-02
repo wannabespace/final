@@ -1,16 +1,25 @@
 namespace final
 
-// The person's own spending, shown to them and sent nowhere: what every chat of this Mac used in the last
-// 7 or 30 days, a page of the mini settings (settings/spending_view.blood). Its server reads it from its store
-// (server/store/spending.blood); this is what the window holds of the answer and says of it. What Final tells
-// its developer is usage/usage.blood's, and has nothing of this.
+// The person's own spending, shown to them and sent nowhere: what every chat of every machine used in the last
+// 7 or 30 days, a page of the mini settings (settings/spending_view.blood). Each machine's server reads it from its
+// own store (server/store/spending.blood); this is what the window holds of the answers and says of them. What Final
+// tells its developer is usage/usage.blood's, and has nothing of this.
 
-/// The page's state: the days asked about (when each starts, the last is today), what was used on them, and
-/// which it shows. `days` is kept by the window loop, which has the clock's zone.
-pub struct Spends { days: Vec<i64> = [], asked: Vec<i64> = [], used: Waited = Waited {}, rows: Vec<Spent> = [], month: bool = false, fake: bool = false }
+/// The page's state: the days asked about (when each starts, the last is today) and what each machine said of them,
+/// then what it shows: 7 days or 30, rows a model, a project or a machine, and the one machine picked (none: all).
+/// `days` is kept by the window loop, which has the clock's zone.
+pub struct Spends { days: Vec<i64> = [], asked: Vec<i64> = [], on: Vec<SpentOn> = [], month: bool = false, by: SpentBy = SpentBy.Model, only: Option<str> = .None, fake: bool = false }
 
-/// A model's row: everything it used over the days shown.
-pub struct SpentRow { agent: Agent, name: str, under: str, cost: str, tokens: str }
+@derive(Copy, Eq, Show)
+pub enum SpentBy { Model, Project, Machine }
+
+/// What machine `at` ("" this Mac) said was used, its projects as addresses there and each with what it costs
+/// (`App.cost_of`), or why it is left out (`used.error`).
+pub struct SpentOn { at: str, used: Waited = Waited {}, rows: Vec<(Spent, Option<f64>)> = [] }
+
+/// A row: a model, a project or a machine (the first of those is all of them), everything it used over the days shown
+/// and what that costs.
+pub struct SpentRow { key: str, symbol: str, name: str, under: str = "", used: Spent = Spent { model: "" }, cost: f64 = 0.0 }
 
 /// How long an answer may take: past what its server gives the reading (`SPENT_WAIT`).
 pub const SPENT_LATE: i64 = SPENT_WAIT + 5000000000
@@ -27,7 +36,7 @@ pub fn day_starts(now: i64, zone: |i64| -> i64) -> Vec<i64> {
 
 pub fn App.spent_page(a: App) -> bool { a.settings_open() && a.settings.page is SetPage.Spent }
 
-/// Opens the page, or closes it, and asks this Mac's server anew; what it said last stays meanwhile.
+/// Opens the page, or closes it, and asks every machine that answers now; what each said last stays meanwhile.
 pub fn App.toggle_spent(mut a: App) {
     if a.spent_page() { a.set_panel(Panel.Settings, false); return }
     if !a.settings_open() { a.toggle_settings() }
@@ -36,42 +45,162 @@ pub fn App.toggle_spent(mut a: App) {
     a.ask_spent()
 }
 
+/// Asks the machines whose links hold (`machines_up`): no other is connected or started for it, and is left out.
 pub fn App.ask_spent(mut a: App) {
     if a.spending.fake || a.spending.days.is_empty() { return }
     a.spending.asked = a.spending.days.clone()
-    a.spending.used.ask(a.now)
-    a.asks_at.push(("", "spent\t${std.text.join(["$d" for d in a.spending.asked], "\t")}\n"))
+    let line = "spent\t${std.text.join(["$d" for d in a.spending.asked], "\t")}\n"
+    let all: Vec<str> = [""]
+    for h in a.hosts { if !all.contains(h) { all.push(h.clone()) } }
+    let up = a.machines_up()
+    for m in up { if !all.contains(m) { all.push(m.clone()) } }
+    let had = std.mem.take(mut a.spending.on)
+    for m in all {
+        let o = SpentOn { at: m.clone() }
+        if up.contains(m) {
+            if had.find_index(|h| h.at == m) is .Some(k) { o = had.remove(k) ?? o }
+            o.used.ask(a.now)
+            a.asks_at.push((m.clone(), line.clone()))
+        } else { o.used.fail(a.machine_state(m), a.now) }
+        a.spending.on.push(move o)
+    }
+    if a.spending.only is .Some(m) { if !all.contains(m) { a.spending.only = .None } }
 }
 
-/// Takes the server's `spent` record.
-pub fn App.take_spent(mut a: App, parts: Vec<str>) {
+/// Takes the `spent` record of machine `m`'s server.
+pub fn App.take_spent(mut a: App, m: str, parts: Vec<str>) {
     if a.spending.fake { return }
+    let k = a.spending.on.find_index(|o| o.at == m) ?? return
     if read_spent(parts) is .Some(rows) {
-        a.spending.rows = move rows
-        a.spending.used.came(a.now)
-    } else { a.spending.used.fail("Usage could not be read.", a.now) }
+        a.hold_spent(k, rows)
+    } else { a.spending.on[k].used.fail("Usage could not be read.", a.now) }
+}
+
+priv fn App.hold_spent(mut a: App, k: u64, rows: Vec<Spent>) {
+    a.spending.on[k].rows = [(Spent { home: address(a.spending.on[k].at, r.home), ..r.clone() }, a.cost_of(r)) for r in rows]
+    a.spending.on[k].used.came(a.now)
 }
 
 /// Whether an answer is waited for with the page open; one that took too long has failed.
 pub fn App.spent_waits(mut a: App) -> bool {
-    if !a.spent_page() || a.spending.used.settled_at != 0 { return false }
-    if a.now - a.spending.used.asked_at > SPENT_LATE { a.spending.used.fail("${THIS_MAC_BIG}'s server did not answer.", a.now) }
-    true
+    if !a.spent_page() { return false }
+    let waits = false
+    for o in mut a.spending.on {
+        if o.used.settled_at != 0 { continue }
+        waits = true
+        if a.now - o.used.asked_at > SPENT_LATE { o.used.fail("Did not answer.", a.now) }
+    }
+    waits
 }
 
-/// What was used on the days shown, a row a day and model.
-pub fn App.spent_rows(a: App) -> Vec<Spent> {
+/// The machines shown: the one picked, else all.
+priv fn App.spent_on(a: App) -> Vec<u64> { [k for k in 0..a.spending.on.len() if if a.spending.only is .Some(m) { a.spending.on[k].at == m } else { true }] }
+
+/// The page's boundary: numbers show from the first machine's answer on, and it fails once none can give any.
+pub fn App.spent_phase(a: App) -> SuspensePhase {
+    let all = [a.spending.on[k].used.phase(a.now) for k in a.spent_on()]
+    for p in [SuspensePhase.Shown, SuspensePhase.Fallback, SuspensePhase.Waiting] { if all.contains(p) { return p } }
+    .Failed
+}
+
+/// Why none of those shown can say anything; which they are is said above it.
+pub fn App.spent_trouble(a: App) -> str {
+    for k in a.spent_on() { if !a.spending.on[k].used.error.is_empty() { return a.spending.on[k].used.error.clone() } }
+    "Usage did not load."
+}
+
+/// Which of the machines shown the sums are without, and which are still to answer; "" for none.
+pub fn App.spent_left(a: App) -> str {
+    let (out, coming): (Vec<str>, Vec<str>) = ([], [])
+    for k in a.spent_on() {
+        let o = a.spending.on[k]
+        if !o.used.error.is_empty() { out.push(a.hub_name(o.at)) } else if !o.used.has { coming.push(a.hub_name(o.at)) }
+    }
+    let said: Vec<str> = []
+    if !out.is_empty() { said.push("Left out: ${std.text.join(out, ", ")}") }
+    if !coming.is_empty() { said.push("Waiting for ${std.text.join(coming, ", ")}") }
+    std.text.join(said, " · ")
+}
+
+/// What machine `k` said was used on the days shown.
+priv fn App.spent_rows(a: App, k: u64) -> Vec<(Spent, Option<f64>)> {
     let from = if a.spending.month { 0 } else { SPENT_DAYS - 7 }
-    if a.spending.used.has { [r.clone() for r in a.spending.rows if r.day >= from] } else { [] }
+    let o = a.spending.on[k]
+    if o.used.has { [r.clone() for r in o.rows if r.0.day >= from] } else { [] }
 }
 
 /// The tokens of each day shown, in order.
 pub fn App.spent_days(a: App) -> Vec<u64> {
     let n: u64 = if a.spending.month { SPENT_DAYS } else { 7 }
     let out: Vec<u64> = [0 for _ in 0..n]
-    for r in a.spent_rows() { let k = r.day + n - SPENT_DAYS; if k < n { out[k] += r.tokens } }
+    for m in a.spent_on() { for (r, _) in a.spent_rows(m) { let k = r.day + n - SPENT_DAYS; if k < n { out[k] += r.tokens() } } }
     out
 }
+
+/// What `s` costs in dollars at its maker's list price (the list fetched, else the table): none for a model neither
+/// names. Writing to the cache costs a quarter more than new input, and for an hour twice as much, at every maker that
+/// charges for it. What a maker adds for a very long prompt is not counted: no CLI says which requests were.
+pub fn App.cost_of(a: App, s: Spent) -> Option<f64> {
+    let name = series_label(s.model)
+    let (input, cached, output) = if listed_of(a.listed, name, s.model) is .Some(l) { (l.input, l.cached, l.output) } else {
+        let f = facts_of(name, s.model) ?? return .None
+        (f.input, f.cached, f.output)
+    }
+    if input == 0 { return .None }
+    let new = s.input.to_f64() + s.wrote.to_f64() * 1.25 + s.hour.to_f64() * 2.0
+    .Some((new * input.to_f64() + s.cached.to_f64() * (if cached > 0 { cached } else { input }).to_f64() + s.output.to_f64() * output.to_f64()) / 1000000000.0)
+}
+
+/// The first model used on the days shown, on any machine, that has no price: with one, no dollars show at all.
+pub fn App.spent_unpriced(a: App) -> Option<str> {
+    for k in 0..a.spending.on.len() { for (r, cost) in a.spent_rows(k) { if cost is .None { return .Some(spent_name(r.agent, r.model)) } } }
+    .None
+}
+
+/// All the machines shown used, and what it costs.
+pub fn App.spent_total(a: App) -> SpentRow {
+    let all = SpentRow { key: "", symbol: "", name: "" }
+    for k in a.spent_on() { for (r, cost) in a.spent_rows(k) { all.count(r, cost) } }
+    all
+}
+
+priv fn SpentRow.count(mut s: SpentRow, r: Spent, cost: Option<f64>) {
+    s.used.add(r)
+    s.cost += cost ?? 0.0
+}
+
+/// The rows, what used most first. The machines are all there whichever is picked, each to be picked, after all of them as one.
+pub fn App.spent_lines(a: App) -> Vec<SpentRow> {
+    let by = a.spending.by
+    let out: Vec<SpentRow> = []
+    for k in if by == SpentBy.Machine { [i for i in 0..a.spending.on.len()] } else { a.spent_on() } {
+        let at = a.spending.on[k].at.clone()
+        if by == SpentBy.Machine { out.push(SpentRow { key: at.clone(), symbol: machine_symbol(at), name: a.hub_name(at), under: a.spending.on[k].used.error.clone() }) }
+        for (r, cost) in a.spent_rows(k) {
+            let key = match by { SpentBy.Model => "${r.agent.command()} ${r.model}", SpentBy.Project => r.home.clone(), SpentBy.Machine => at.clone() }
+            let i = out.find_index(|o| o.key == key) ?? out.len()
+            if i == out.len() { out.push(if by == SpentBy.Model { SpentRow { key, symbol: agent_symbol(r.agent), name: spent_name(r.agent, r.model), under: r.agent.title() } } else { SpentRow { key, symbol: "folder", name: "" } }) }
+            out[i].count(r, cost)
+        }
+    }
+    if by == SpentBy.Project {
+        let names = project_names([o.key.clone() for o in out])
+        for i in 0..out.len() { out[i].name = names[i].clone() }
+    }
+    for o in mut out {
+        let words: Vec<str> = if o.under.is_empty() { [] } else { [o.under.clone()] }
+        if o.used.turns > 0 { words.push("${o.used.turns} ${if o.used.turns == 1 { "turn" } else { "turns" }}") }
+        if o.used.cached > 0 { words.push("${o.used.cached * 100 / o.used.tokens()}% cached") }
+        o.under = std.text.join(words, " · ")
+    }
+    out.sort_by(|x, y| y.used.tokens().cmp(x.used.tokens()))
+    if by != SpentBy.Machine { return out }
+    let all = [SpentRow { key: ALL_MACHINES, symbol: "square.stack", name: ALL_MACHINES }]
+    all.append_move(move out)
+    all
+}
+
+pub const ALL_MACHINES: str = "All machines"
 
 /// Day `k` of those shown, as a person says it: "Today", "Dec 24".
 pub fn App.spent_day(a: App, k: u64) -> str {
@@ -81,52 +210,32 @@ pub fn App.spent_day(a: App, k: u64) -> str {
     short_day(day_of(a.spending.asked[SPENT_DAYS - n + k] + 43200000000000, a.zone))
 }
 
-/// All of it: its tokens, and its cost where a CLI gave one.
-pub fn App.spent_total(a: App) -> (str, str) {
-    let rows = a.spent_rows()
-    let (tokens, cost, priced) = (0u64, 0.0f64, false)
-    for r in rows { tokens += r.tokens; cost += r.cost; priced = priced || r.priced }
-    ("${count(tokens)} tokens", if priced { money(cost) } else { "" })
-}
-
-/// A row a model, over the days shown, the one that used most first.
-pub fn App.spent_models(a: App) -> Vec<SpentRow> {
-    let all: Vec<Spent> = []
-    for r in a.spent_rows() { add_spent(mut all, Spent { day: 0, ..r.clone() }) }
-    all.sort_by(|x, y| y.tokens.cmp(x.tokens))
-    [{
-        let words: Vec<str> = [r.agent.title()]
-        if r.turns > 0 { words.push("${r.turns} ${if r.turns == 1 { "turn" } else { "turns" }}") }
-        if r.cached > 0 && r.tokens > 0 { words.push("${r.cached * 100 / r.tokens}% cached") }
-        SpentRow { agent: r.agent, name: spent_name(r.agent, r.model), under: std.text.join(words, " · "), cost: if r.priced { money(r.cost) } else { "" }, tokens: count(r.tokens) }
-    } for r in all]
-}
-
 /// A model as the window names it, from what its CLI calls it in a turn's result.
 pub fn spent_name(g: Agent, model: str) -> str { series_label(if g == Agent.Claude { model.clone() } else { "${g.command()}:$model" }) }
 
-/// The one line under the rows, "" with no cost among them: a CLI's figure is its maker's API price, which
-/// a sign-in does not pay.
+/// The one line under the total: what its dollars are, or why there are none.
 pub fn App.spent_note(a: App) -> str {
-    if a.spent_rows().is_empty() { return "" }
-    if !a.spent_rows().any(|r| r.priced) { return "" }
-    if a.billing(Agent.Claude, "").pay == Pay.Key { "Only Claude Code tells its cost, at API prices." } else { "Only Claude Code tells its cost, at API prices: a sign-in does not pay it." }
+    if a.spent_unpriced() is .Some(m) { "No dollars: $m has no list price." } else { "At the makers' list prices, not what you paid." }
 }
 
-/// With FINAL_DEBUG, a fixed week and month (`spentfake`), none used (`none`), or the server's again (`off`).
+/// With FINAL_DEBUG, a fixed week and month (`spentfake`): on this Mac alone, on three machines with one left out (`far`),
+/// with a model that has no price (`unpriced`), none used (`none`), or the servers' again (`off`).
 pub fn App.fake_spent(mut a: App, how: str) {
-    a.spending = Spends { days: a.spending.days.clone(), asked: a.spending.days.clone(), month: a.spending.month, fake: how != "off" }
+    a.spending = Spends { days: a.spending.days.clone(), asked: a.spending.days.clone(), month: a.spending.month, by: a.spending.by, fake: how != "off" }
     if how == "off" { a.ask_spent(); return }
-    let rows: Vec<Spent> = []
-    if how != "none" {
+    for (m, at) in [("", "/Users/ada/Projects/shop"), ("ssh://mini", "/home/ada/shop"), ("ssh://box", "")] {
+        if !m.is_empty() && how != "far" { break }
+        let o = SpentOn { at: m.clone() }
+        let rows: Vec<Spent> = []
         for d in 0..SPENT_DAYS {
-            let k = (d * 7 + 3) % 11
-            if k == 4 { continue }
-            rows.push(Spent { day: d, agent: Agent.Claude, model: "claude-opus-5-6", turns: k + 1, tokens: k * 1900000 + 400000, cached: k * 1800000, cost: k.to_f64() * 3.1 + 0.6, priced: true })
-            rows.push(Spent { day: d, agent: Agent.Claude, model: "claude-haiku-5-5", tokens: k * 9000 + 800, cost: 0.004, priced: true })
-            if d % 2 == 0 { rows.push(Spent { day: d, agent: Agent.Codex, model: "gpt-6.3-astra", turns: 3, tokens: k * 700000 + 90000, cached: k * 600000 }) }
+            let k = (d * 7 + m.len() + 3) % 11
+            if k == 4 || at.is_empty() || how == "none" { continue }
+            rows.push(Spent { day: d, model: "claude-opus-5-6", home: at.clone(), turns: k + 1, input: k * 9000 + 2000, cached: k * 1800000, hour: k * 60000, output: k * 14000 + 900 })
+            rows.push(Spent { day: d, model: "claude-haiku-5-5", home: at.clone(), input: k * 9000 + 800, output: 90 })
+            if d % 2 == 0 { rows.push(Spent { day: d, agent: Agent.Codex, model: if how == "unpriced" { "gpt-oss" } else { "gpt-6.3-astra" }, home: "/Users/ada/Projects/atlas", turns: 3, input: k * 90000, cached: k * 600000, output: k * 5000 + 400 }) }
         }
+        a.spending.on.push(move o)
+        let k = a.spending.on.len() - 1
+        if at.is_empty() { a.spending.on[k].used.fail("Stopped", a.now) } else { a.hold_spent(k, rows) }
     }
-    a.spending.rows = move rows
-    a.spending.used.came(a.now)
 }

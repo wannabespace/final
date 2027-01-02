@@ -51,6 +51,15 @@ Every worktree
 - The worktrees of a bare repository are one project: the worktree on its main branch, else the first.
 - Archiving a chat takes away only a worktree that Final made.
 
+What all your machines used
+
+- Usage… in the settings counts the chats of every machine as one, or of one you pick, by model, project or machine. A
+  machine that cannot be asked now is named as left out, and none is started for it. Days are your own, whatever a
+  machine's time zone.
+- Dollars are reckoned for every model of every CLI from the makers' list prices, or shown for none: then the page says
+  which model has no price. It is what the use would cost by API key, not what you paid.
+- The bars of 30 days are all drawn: the last days were missing.
+
 On iPhone, iPad and Android
 
 - What comes in a chat lifts the rows over it smoothly, where each step and reply threw the chat up in one frame.
