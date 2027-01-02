@@ -85,7 +85,7 @@ int64_t final_thumb_start(const uint8_t *path, size_t path_len, int32_t most, in
 int64_t final_thumb_ready(uint8_t *out, size_t out_len) { return 0; }
 int64_t final_thumb_source(void) { return 0; }
 int64_t final_window_magnify(void) { return 0; }
-int32_t final_clip_put_image(const uint8_t *path, size_t path_len) { Word w = { path, path_len }; ask("copy-picture", &w, 1); return 1; }
+int32_t final_clip_put_image(const uint8_t *path, size_t path_len) { return 0; }
 int32_t final_clip_png(const uint8_t *path, size_t path_len, int32_t side) { return 0; }
 void final_pref_set(int32_t key, float value) { if (key < 1 || key > 3) return; said[SIDEBAR_W + key - 1] = value; ask("kept", 0, 0); }
 int32_t final_window_choose_folder(const uint8_t *path, size_t path_len) { return 0; }
@@ -137,7 +137,7 @@ int64_t final_show_thumb_ready(int64_t ticket, uint8_t *out, size_t out_len) { r
 int32_t final_show_plays(int64_t ticket) { return 0; }
 int64_t final_show_icon(const uint8_t *path, size_t path_len, int32_t side, uint8_t *out, size_t out_len) { return 0; }
 int64_t final_show_math(const uint8_t *font, size_t font_len, const uint8_t *lines, size_t lines_len, float w, float h, float base, float r, float g, float b, float a, uint8_t *out, size_t out_len) { return 0; }
-int32_t final_clip_put_file(const uint8_t *path, size_t path_len) { Word w = { path, path_len }; ask("copy-file", &w, 1); return 1; }
+int32_t final_clip_put_file(const uint8_t *path, size_t path_len) { return 0; }
 int32_t final_show_open(int32_t slot, int32_t how, const uint8_t *path, size_t path_len) { return 0; }
 int32_t final_show_page(int32_t slot, int32_t step) { return 0; }
 int32_t final_show_escaped(void) { return 0; }
