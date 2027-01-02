@@ -231,10 +231,7 @@ struct ChatView: View {
             // A queued message taken back to edit is the draft again, ahead of what is there.
             project.gaveBack = { chat, q in
                 let key = project.address + "#" + chat
-                var d = Kept.draft(key)
-                d.text = d.text.isEmpty ? q.text : q.text + "\n\n" + d.text
-                d.images = q.images + d.images
-                Kept.setDraft(key, d)
+                Kept.setDraft(key, Kept.draft(key).behind(q))
                 handed += 1
             }
             if let s = Debug.pendingSheet {
@@ -796,8 +793,8 @@ struct UserBubble: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !item.images.isEmpty {
-                let refs = item.images.map { PictureRef(machine: at, path: $0) }
-                HStack { ForEach(refs) { Picture(ref: $0, all: refs, fill: true).frame(width: 88, height: 88).clipShape(Notched()) } }
+                let refs = item.images.enumerated().map { PictureRef(machine: at, path: $1, alt: "Image \($0 + 1)") }
+                HStack { ForEach(Array(refs.enumerated()), id: \.element.id) { k, r in Picture(ref: r, all: refs, fill: true).frame(width: 88, height: 88).clipShape(Notched()).numbered(k + 1) } }
             }
             if !item.text.isEmpty {
                 // A message from an agent (`final send`) reads under its name, which opens its chat, as on the Mac.
@@ -816,7 +813,7 @@ struct UserBubble: View {
                     .contextMenu {
                         if at != nil { Button("Edit in New Chat", systemImage: "pencil") { edit() } }
                         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
-                        if at != nil { Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(item.text) } }
+                        if at != nil { Button("Edit as New Message", systemImage: "arrow.uturn.up") { again(untagged(item.text, item.images.count)) } }
                     }
             }
         }

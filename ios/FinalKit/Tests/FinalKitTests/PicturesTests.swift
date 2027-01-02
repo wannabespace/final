@@ -32,3 +32,21 @@ import Testing
     r.put("c", 3)
     #expect(r.get("b") == nil && r.get("a") == 1 && r.get("c") == 3 && r.count == 2)
 }
+
+// chat/composer_tests.blood's and machines/ties_tests.blood's cases of a picture's tag.
+@Test func aPicturesTagGoesWhereItsPictureDoes() {
+    var d = Kept.Draft(text: "make")
+    let tags = d.attach(["/i/1.png", "/i/2.png"], before: "make", after: "")
+    #expect(tags == " [Image 1] [Image 2] " && d.images == ["/i/1.png", "/i/2.png"])
+    #expect(d.attach(["/i/3.png"], before: "", after: " it") == "[Image 3]")
+    d.text = "é [Image 1] as [Image 2] or [Image 3] [Image 4]"
+    d.detach(0)
+    #expect(d.text == "é as [Image 1] or [Image 2] [Image 4]" && d.images == ["/i/2.png", "/i/3.png"])
+    let back = d.behind(Item(kind: .user, text: "see [Image 1]", images: ["/i/0.png"]))
+    #expect(back.text == "see [Image 1]\n\né as [Image 2] or [Image 3] [Image 4]" && back.images == ["/i/0.png", "/i/2.png", "/i/3.png"])
+    var c = Chat(id: "c", cwd: "/w")
+    c.items = [Item(kind: .user, text: "[Image 1]", images: ["/i/0.png"])]
+    #expect(c.title == "Image" && c.sentBack(1) == nil)
+    c.items = [Item(kind: .user, text: "[Image 1] like [Image 2]", images: ["/i/0.png"])]
+    #expect(c.sentBack(1) == "like [Image 2]")
+}

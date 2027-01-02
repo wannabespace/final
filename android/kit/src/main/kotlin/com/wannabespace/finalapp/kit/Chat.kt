@@ -400,7 +400,7 @@ data class Chat(
             if (name.isNotEmpty()) return fitTitle(name)
             if (origin.isNotEmpty()) return fitTitle("Fork of $originTitle")
             val first = items.firstOrNull { it.kind == Kind.User } ?: unsent.firstOrNull() ?: return "New chat"
-            val text = first.text.trim()
+            val text = untagged(first.text, first.images.size).trim()
             return if (text.isEmpty()) "Image" else fitTitle(firstClause(text.substringBefore('\n').trim()))
         }
 
@@ -927,8 +927,8 @@ data class Chat(
     /** The last message sent, which Retry sends again, its pictures alone too (App.retry). */
     val lastSent: Item? get() = items.lastOrNull { it.kind == Kind.User }?.takeIf { it.text.isNotBlank() || it.images.isNotEmpty() }
 
-    /** The [k]-th message from the end the person sent (from 1). */
-    fun sentBack(k: Int): String? = items.asReversed().filter { it.kind == Kind.User && it.text.isNotBlank() }.getOrNull(k - 1)?.text
+    /** The [k]-th message from the end the person sent (from 1), without the tags of its pictures, which do not come back with it. */
+    fun sentBack(k: Int): String? = items.asReversed().filter { it.kind == Kind.User }.map { untagged(it.text, it.images.size) }.filter { it.isNotBlank() }.getOrNull(k - 1)
 
     /** The draft that starts a chat where this one left off: it names the Markdown file the server
      *  keeps the chat in, for the model to read what it needs. */

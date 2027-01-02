@@ -54,7 +54,7 @@ extension Chat {
     public func carried(_ draft: Kept.Draft) -> Kept.Draft {
         guard draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, draft.images.isEmpty, draft.pastes.isEmpty, endMark == "error",
               let m = items.last(where: { $0.kind == .user }) else { return draft }
-        return Kept.Draft(text: m.text)
+        return Kept.Draft(text: untagged(m.text, m.images.count))
     }
 
     /// Whether it works in a worktree Final made (`<repo>.worktrees/<name>`), which can be

@@ -451,7 +451,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         if !name.isEmpty { return fitTitle(name) }
         if !origin.isEmpty { return fitTitle("Fork of " + originTitle) }
         if let first = items.first(where: { $0.kind == .user }) ?? unsent.first {
-            let text = asRead(first.text).trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = untagged(asRead(first.text), first.images.count).trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { return "Image" }
             return fitTitle(firstClause(text.components(separatedBy: "\n")[0].trimmingCharacters(in: .whitespaces)))
         }
@@ -909,8 +909,9 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// The `k`-th message from the end the person sent (from 1).
     public func sentBack(_ k: Int) -> String? {
         guard k > 0 else { return nil }
-        let sent = items.reversed().filter { $0.kind == .user && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        return k <= sent.count ? sent[k - 1].text : nil
+        // Its pictures do not come back with it, so neither do their tags.
+        let sent = items.reversed().filter { $0.kind == .user }.map { untagged($0.text, $0.images.count) }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return k <= sent.count ? sent[k - 1] : nil
     }
 
     /// The draft that starts a chat where this one left off: it names the Markdown file the server

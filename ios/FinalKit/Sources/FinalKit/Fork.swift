@@ -60,7 +60,7 @@ extension Chat {
     public func editFork(at: Int) -> (after: Int?, text: String)? {
         guard at >= 0, at < items.count, items[at].kind == .user, !items[at].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let first = earlier == 0 && !items[..<at].contains { $0.kind == .assistant }
-        return (first ? nil : messages(from: at), items[at].text)
+        return (first ? nil : messages(from: at), untagged(items[at].text, items[at].images.count))
     }
 
     /// Where this chat came from, when it is a fork.
