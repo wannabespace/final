@@ -70,6 +70,8 @@ Small things
 - A chat opened from a search by a line said in it opens at that line, its words selected, however far back it is.
 - The @ list finds a file by small letters in any alphabet and without its accents: "resume" finds "Résumé".
 - A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
+- What moves no longer jumps: a message you send lifts the chat and comes to rest, a working turn grows without a hitch,
+  the sidebar's rows close to the end, and a question's page turned back half way goes back from where it is.
 
 ## 0.2.0 (2026-12-31)
 
