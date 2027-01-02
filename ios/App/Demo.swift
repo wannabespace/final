@@ -22,12 +22,16 @@ enum Demo {
                 Model(series: "codex:gpt-5.2-codex", name: "GPT-5.2 Codex", about: "Codex", levels: ["low", "medium", "high"]),
                 Model(series: "grok:grok-code-fast", name: "Grok Code Fast", about: "Grok"),
             ]
-            p.chats = chats()
+            p.chats = chats().map { var c = $0; c.machine = machine.id; return c }
             p.state = .joined
             p.ready = true
             p.offline = { [weak p] id, text in
                 guard let p else { return }
-                Task { await reply(p, id, text) }
+                Task {
+                    await reply(p, id, text)
+                    // Its row in the every-chat list, which has no link to hear of it.
+                    model.everywhere[address]?.chats = p.chats
+                }
             }
             // Its every-chat list: the same chats, no link.
             let all = Project(machine: machine, path: "*")
@@ -170,6 +174,18 @@ enum Debug {
     }
 
     static var pendingSheet: String?
+
+    /// -window 951x669: the app laid out in that many points, as on a screen or in a window of that size (debug builds).
+    struct Window: ViewModifier {
+        func body(content: Content) -> some View {
+            #if DEBUG
+            let w = (UserDefaults.standard.string(forKey: "window") ?? "").split(separator: "x").compactMap { Double($0) }
+            if w.count == 2 { content.frame(width: w[0], height: w[1]).clipped() } else { content }
+            #else
+            content
+            #endif
+        }
+    }
 
     #if DEBUG
     /// The last line of the debug inject file (`Documents/inject` in the app's container, as the

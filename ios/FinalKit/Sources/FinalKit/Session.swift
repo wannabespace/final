@@ -196,7 +196,7 @@ public let serverLines = 6
 /// is not (`other_final`): which of the two has to be updated.
 func otherFinal(_ answer: String, _ machine: String) -> String {
     let theirs = Int(fields(answer, 3).dropFirst(2).first ?? "") ?? 0
-    return theirs == serverLines ? "" : theirs > serverLines ? "Update Final on this phone." : "Update Final on \(machine)."
+    return theirs == serverLines ? "" : theirs > serverLines ? "Update Final on this \(thisDevice)." : "Update Final on \(machine)."
 }
 
 /// One project on a machine as a window sees it (window/app.blood's `App`): its server's chats, kept
@@ -517,6 +517,8 @@ public final class Project: Identifiable {
 
     /// Writes what waits for the server, once it is joined.
     func flush() {
+        // The demo has no server: what is sent is taken at once (`offline`), and nothing waits for a link.
+        if offline != nil { outbox = [] }
         guard state == .joined, let ch = channel, !outbox.isEmpty else { return keepUnsent() }
         // A message, with what its chat is sent after it, waits while an earlier one is in doubt or
         // the chat's log is not in, which says where it stands (`App.hand_over_to`).

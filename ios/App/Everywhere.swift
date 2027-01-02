@@ -7,8 +7,16 @@ struct EverywhereView: View {
     @Environment(AppModel.self) private var model
     @State private var find = ""
     @State private var showArchived = false
-    /// The same arrangement as a folder's list.
-    @AppStorage("arrangement") private var arranged = Arrangement().text
+    /// The same arrangement as a folder's list; as the left of two columns one of its own, by project at first.
+    @AppStorage private var arranged: String
+    @State private var renaming: Line?
+    @State private var title = ""
+
+    init(aside: Bool = false) {
+        var a = Arrangement()
+        if aside { a.group = .place }
+        _arranged = AppStorage(wrappedValue: a.text, aside ? "arrangement.aside" : "arrangement")
+    }
 
     /// A row: the chat and the link of the machine it is on.
     private struct Line: Identifiable {
@@ -59,6 +67,14 @@ struct EverywhereView: View {
 
     var body: some View {
         List {
+            if model.wide {
+                Button { model.path = model.chats; model.browsing = true } label: {
+                    Row(symbol: "server.rack", title: "Machines", detail: model.kept.count == 1 ? model.kept[0].name : "\(model.kept.count)") { Mark(symbol: "chevron.right") }
+                }
+                .buttonStyle(RowStyle())
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 0, leading: Space.column - 12, bottom: 0, trailing: Space.column - 12))
+            }
             ForEach(troubled) { p in
                 LinkNote(state: p.state, machine: p.machine) { p.retry() }
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -104,10 +120,16 @@ struct EverywhereView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { compose(l) } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("New chat in \((l.chat.home as NSString).lastPathComponent)")
+                    .keyboardShortcut("n")
                 }
             }
         }
         .refreshable { for p in model.everywhere.values { p.retry() } }
+        .alert(renaming?.chat.isBot == true ? "Rename Agent" : "Rename Chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField(renaming?.chat.isBot == true ? "Name" : "Title", text: $title)
+            Button("Rename") { if let l = renaming { l.project.rename(l.chat.id, title) }; renaming = nil }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
         .overlay {
             if lines.isEmpty && troubled.isEmpty && find.isEmpty && rows(archived: true).isEmpty {
                 Text("No chats on your machines yet").font(Face.line).foregroundStyle(Ink.muted)
@@ -127,10 +149,22 @@ struct EverywhereView: View {
             model.open(project: l.project.machine.remote.at(l.chat.home), chat: l.chat.id)
         } label: {
             ChatRow(chat: l.chat, model: l.project.label(l.chat), arranged: Arrangement(arranged), place: rowPlace(l.chat, Arrangement(arranged), many: many, machine: named(l, all), gone: l.project.machine.gone.contains(l.chat.cwd)), needsYou: l.project.needsYou(l.chat), found: l.project.foundIn(l.chat, find))
+                .openMark(model.beside(l.project.machine.id, l.chat.id))
         }
         .buttonStyle(RowStyle())
+        .swipeActions(edge: .trailing) {
+            if l.chat.archived { Button("Unarchive", systemImage: "arrow.uturn.backward") { l.project.unarchive(l.chat.id) } }
+            else { Button("Archive", systemImage: "archivebox") { withAnimation(Motion.room) { l.project.archive(l.chat.id) } }.tint(Ink.muted) }
+        }
         .swipeActions(edge: .leading) {
             if l.project.canResume(l.chat.id) { Button("Continue", systemImage: "play.fill") { l.project.resume(l.chat.id) }.tint(Ink.button) }
+            Button("Rename", systemImage: "pencil") { title = l.chat.title; renaming = l }.tint(Ink.button)
+        }
+        .contextMenu {
+            if l.project.canResume(l.chat.id) { Button("Continue", systemImage: "play.fill") { l.project.resume(l.chat.id) } }
+            Button("Rename", systemImage: "pencil") { title = l.chat.title; renaming = l }
+            if l.chat.archived { Button("Unarchive", systemImage: "arrow.uturn.backward") { l.project.unarchive(l.chat.id) } }
+            else { Button("Archive", systemImage: "archivebox") { l.project.archive(l.chat.id) } }
         }
         .listRowBackground(Ink.surface)
         .listRowSeparator(.hidden)

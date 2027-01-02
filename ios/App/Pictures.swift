@@ -35,7 +35,7 @@ enum PictureState {
         case .gone: goneWords
         case .shut: shutWords
         case let .big(n): "Too large to show here (\(sizeWords(n)))"
-        case .other: "It is not a picture this iPhone can show."
+        case .other: "It is not a picture this \(thisDevice) can show."
         case let .failed(w): w
         default: nil
         }

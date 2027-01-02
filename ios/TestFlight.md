@@ -2,7 +2,7 @@
 
 What App Store Connect asks for beyond the build. Screenshots are not needed for TestFlight, only for the App Store.
 
-**Beta app description**: Final is a native chat client for coding CLIs (Claude Code, Codex, Antigravity, Grok). On iPhone it is a window onto Final running on your own machines: it connects over SSH with a key it makes on the device, lists each project's chats, and lets you read the transcript as it streams, send and queue messages, switch models, stop a turn, see what is uncommitted in the project and be told when a turn finishes.
+**Beta app description**: Final is a native chat client for coding CLIs (Claude Code, Codex, Antigravity, Grok). On iPhone and iPad it is a window onto Final running on your own machines: it connects over SSH with a key it makes on the device, lists each project's chats, and lets you read the transcript as it streams, send and queue messages, switch models, stop a turn, see what is uncommitted in the project and be told when a turn finishes.
 
 **What to test**: With no server, open final://demo in Safari for sample chats: open a chat, expand the commands and the reasoning, open Context from the menu, send a message and watch the canned turn stream. With your own machine: add its public key (key button on the Machines screen) to ~/.ssh/authorized_keys there, add the machine, trust its host key, open a project and send a message. Tell us about anything that reads badly in dark or light, with large text, or with VoiceOver.
 

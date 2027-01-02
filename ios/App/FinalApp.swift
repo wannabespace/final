@@ -9,9 +9,12 @@ struct FinalApp: App {
     @Environment(\.scenePhase) private var phase
     @UIApplicationDelegateAdaptor(Delegate.self) private var delegate
 
+    init() { if UIDevice.current.userInterfaceIdiom == .pad { thisDevice = "iPad" } }
+
     var body: some Scene {
         WindowGroup {
             RootView()
+                .modifier(Debug.Window())
                 .environment(model)
                 .onAppear { Debug.launch(model) }
                 #if DEBUG
@@ -107,22 +110,78 @@ enum Background {
     }
 }
 
+/// The screen of a level.
+struct Screen: View {
+    let route: Route
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        switch route {
+        case let .machine(a): MachineView(machine: model.machine(a))
+        case let .project(a): ChatsView(project: model.project(a))
+        case let .chat(a, id): ChatView(project: model.project(a), id: id).id(a + "#" + id)
+        case .everywhere: EverywhereView()
+        case .machines: MachinesView()
+        }
+    }
+}
+
+/// An iPad's window or an open iPhone Duo: every chat at the left, as the Mac's sidebar, with the machines
+/// a level over it, and the chat at the right. Both are read from the one `path` (`AppModel.aside`, `chats`).
+struct Columns: View {
+    @Environment(AppModel.self) private var model
+    @State private var shown = NavigationSplitViewVisibility.all
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView(columnVisibility: $shown) {
+            NavigationStack(path: $model.aside) {
+                Group { if model.kept.isEmpty { MachinesView() } else { EverywhereView(aside: true) } }
+                    .navigationDestination(for: Route.self) { Screen(route: $0) }
+            }
+            .navigationSplitViewColumnWidth(min: 290, ideal: 330, max: 420)
+        } detail: {
+            NavigationStack(path: Binding(get: { Array(model.chats.dropFirst()) }, set: { over in
+                model.path = model.path.filter { !$0.isChat } + model.chats.prefix(1) + over
+            })) {
+                Group {
+                    if let c = model.chats.first { Screen(route: c) } else { NoChat() }
+                }
+                .navigationDestination(for: Route.self) { Screen(route: $0) }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+}
+
+/// The right column before a chat is chosen.
+struct NoChat: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Sunrise().frame(width: 260, height: 92)
+            Text("Let's build").font(Face.pixelTitle).foregroundStyle(Ink.fg)
+            Text("Choose a chat, or start a new one.").font(Face.line).foregroundStyle(Ink.muted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Ink.body)
+    }
+}
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var size
 
     var body: some View {
         @Bindable var model = model
         ZStack {
-            NavigationStack(path: $model.path) {
-                MachinesView()
-                    .navigationDestination(for: Route.self) { route in
-                        switch route {
-                        case let .machine(a): MachineView(machine: model.machine(a))
-                        case let .project(a): ChatsView(project: model.project(a))
-                        case let .chat(a, id): ChatView(project: model.project(a), id: id).id(a + "#" + id)
-                        case .everywhere: EverywhereView()
-                        }
+            GeometryReader { g in
+                let room = size == .regular && g.size.width >= Space.columns
+                Group {
+                    if model.wide { Columns() } else {
+                        NavigationStack(path: $model.path) { MachinesView().navigationDestination(for: Route.self) { Screen(route: $0) } }
                     }
+                }
+                .onChange(of: room, initial: true) { model.widen(room) }
             }
             .tint(Ink.fg)
             if model.hello { Hello { model.hello = false } }
