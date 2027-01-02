@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -79,11 +80,11 @@ import com.wannabespace.finalapp.kit.foldersLabel
 import com.wannabespace.finalapp.kit.isBot
 import com.wannabespace.finalapp.kit.modelByWords
 import com.wannabespace.finalapp.kit.newTree
+import com.wannabespace.finalapp.kit.queuedWords
 import com.wannabespace.finalapp.kit.readYours
 import com.wannabespace.finalapp.kit.readableName
 import com.wannabespace.finalapp.kit.scanChanges
 import com.wannabespace.finalapp.kit.slashAt
-import com.wannabespace.finalapp.kit.queuedWords
 import com.wannabespace.finalapp.kit.slashOn
 import com.wannabespace.finalapp.kit.slashRows
 import com.wannabespace.finalapp.kit.splitLevel
@@ -252,21 +253,24 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
         }
     }
 
-    Column(Modifier.padding(horizontal = 8.dp).padding(bottom = if (centered) 0.dp else 6.dp), Arrangement.spacedBy(6.dp)) {
-        if (chat != null && chat.queue.isNotEmpty()) Queue(project, chat)
-        if (making) Busy("Making a worktree…", Modifier.align(Alignment.CenterHorizontally))
-        project.unmade[id]?.let { AlertCard("Could not make a worktree for this chat.", raw = it) }
-        val listed = files
-        if (mention != null && listed != null) Mentions(listed, mention) { put(field.text.substringBeforeLast('@') + "@" + it + " ") }
-        else if (slash != null && rows.isNotEmpty()) SlashList(rows, if (slash.name.isEmpty()) yoursNote(yours, machine.name) else "") { takeSlash(it, slash) }
+    Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp)) {
+        Room { Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+            if (chat != null && chat.queue.isNotEmpty()) Queue(project, chat)
+            if (making) Busy("Making a worktree…", Modifier.align(Alignment.CenterHorizontally))
+            project.unmade[id]?.let { AlertCard("Could not make a worktree for this chat.", raw = it) }
+            val listed = files
+            if (mention != null && listed != null) Mentions(listed, mention) { put(field.text.substringBeforeLast('@') + "@" + it + " ") }
+            else if (slash != null && rows.isNotEmpty()) SlashList(rows, if (slash.name.isEmpty()) yoursNote(yours, machine.name) else "") { takeSlash(it, slash) }
+            Spacer(Modifier)
+        } }
         Column(Modifier.fillMaxWidth().background(Ink.input, Notched(2.dp)).border(1.dp, Ink.hairlineHover, Notched(2.dp))) {
-            if (draft.images.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) {
+            Room { if (draft.images.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) {
                 val refs = draft.images.map { PictureRef(null, it) }
                 for (r in refs) Box {
                     Picture(r, refs, Modifier.size(64.dp), fill = true)
                     Box(Modifier.align(Alignment.TopEnd).background(Ink.input, Notched())) { IconButton("xmark", "Remove image", Ink.fg, Tall.mini, 1f) { keep(draft.copy(images = draft.images - r.path)) } }
                 }
-            }
+            } }
             BasicTextField(
                 field, { field = it; if (it.text != draft.text) keep(draft.copy(text = it.text)) },
                 Modifier.fillMaxWidth().focusRequester(focus).padding(horizontal = 12.dp).padding(top = 14.dp, bottom = 6.dp).semantics { contentDescription = "Message" }

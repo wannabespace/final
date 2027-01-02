@@ -4,13 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
-import android.graphics.drawable.Animatable
+import android.graphics.drawable.Animatable as MovingPicture
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.view.View
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ImageView
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -83,11 +84,11 @@ import com.wannabespace.finalapp.kit.PICTURE_MOST
 import com.wannabespace.finalapp.kit.Pic
 import com.wannabespace.finalapp.kit.Recent
 import com.wannabespace.finalapp.kit.ShownKind
+import com.wannabespace.finalapp.kit.copiesTag
 import com.wannabespace.finalapp.kit.copy
 import com.wannabespace.finalapp.kit.kindByExt
 import com.wannabespace.finalapp.kit.look
 import com.wannabespace.finalapp.kit.pictureAt
-import com.wannabespace.finalapp.kit.copiesTag
 import com.wannabespace.finalapp.kit.pruneCopies
 import com.wannabespace.finalapp.kit.shownDetail
 import com.wannabespace.finalapp.kit.sizeWords
@@ -101,6 +102,7 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -318,14 +320,17 @@ internal fun PathFile(ref: PictureRef) = if (kindByExt(ref.path) == ShownKind.Im
 private fun PictureViewer(refs: List<PictureRef>, first: Int, close: () -> Unit) {
     val pager = rememberPagerState(first) { refs.size }
     var zoomed by remember { mutableStateOf(false) }
-    var drop by remember { mutableFloatStateOf(0f) }
+    val fall = remember { Animatable(0f) }
+    val drop = fall.value
     val far = with(LocalDensity.current) { 120.dp.toPx() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1 - (abs(drop) / (far * 4)).coerceAtMost(0.7f)))
-                .draggable(rememberDraggableState { drop += it }, Orientation.Vertical, enabled = !zoomed, onDragStopped = { if (abs(drop) > far) close() else drop = 0f }),
+                .draggable(rememberDraggableState { by -> scope.launch(start = CoroutineStart.UNDISPATCHED) { fall.snapTo(fall.value + by) } }, Orientation.Vertical, enabled = !zoomed, 
+                    // It closes by where the throw would carry it, and else springs back with the throw's speed.
+                    onDragStopped = { v -> if (abs(fall.value + v * 0.15f) > far) close() else fall.animateTo(0f, room(), v) }),
         ) {
             HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { translationY = drop }, userScrollEnabled = !zoomed) { i ->
                 ZoomedPicture(refs[i], pager.currentPage == i) { if (pager.currentPage == i) zoomed = it }
@@ -371,7 +376,7 @@ private fun ZoomedPicture(ref: PictureRef, on: Boolean, zoomed: (Boolean) -> Uni
                 val at = Modifier.graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
                 val moving by produceState<Drawable?>(null, s) { if (s.moves) value = withContext(Dispatchers.IO) { runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(s.file)) }.getOrNull() } }
                 val m = moving
-                if (m != null) AndroidView({ ImageView(it).apply { setImageDrawable(m); (m as? Animatable)?.start() } }, at.fillMaxSize())
+                if (m != null) AndroidView({ ImageView(it).apply { setImageDrawable(m); (m as? MovingPicture)?.start() } }, at.fillMaxSize())
                 // What is clear shows the app's paper, as on the Mac: black ink on the viewer's black is nothing.
                 else Image(s.image, ref.alt.ifEmpty { "Picture" }, at.aspectRatio(s.image.width.toFloat() / s.image.height).background(if (s.image.asAndroidBitmap().hasAlpha()) Ink.body else Color.Black), contentScale = ContentScale.Fit)
             }
