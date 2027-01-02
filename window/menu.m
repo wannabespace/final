@@ -1,13 +1,12 @@
-// The native pieces `ui` does not have: shortcuts on non-Latin keyboard layouts, the app menu's "Restart Server" item (polled with
-// `final_menu_take`), right-click context menus, the window's chrome (title-strip drag, frame autosave, Dock badge,
-// dropped files), the clipboard's images and text, thumbnails, preferences, and banners.
+// The native pieces neither `ui` nor MarrowKit's `native` has: the app menu's "Restart Server" item (polled with
+// `final_menu_take`), the keyboard's items, right-click context menus, the window's title strip and frame, the
+// clipboard's image, thumbnails, and what opens a path.
 #import <AppKit/AppKit.h>
 #import <malloc/malloc.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include <crt_externs.h>
 #include <libproc.h>
@@ -341,7 +340,7 @@ int32_t final_window_typed(void) {
 // The window's chrome: its frame remembered across launches, and its title strip (the top
 // `g_strip` points, but for the traffic lights and the clickable parts) dragging the window
 // and zooming it on a double click, as a native title bar does.
-static float g_strip = 44.0f, g_mid = 22.0f, g_lead = 18.0f, g_a0 = 0, g_a1 = 0;
+static float g_strip = 44.0f, g_a0 = 0, g_a1 = 0;
 // More x ranges of the strip that stay clickable: the title strips' own controls.
 #define HOLES 24
 static float g_holes[HOLES][2];
@@ -357,39 +356,8 @@ static NSWindow *main_window(void) {
     return nil;
 }
 
-// The traffic lights on the line `g_mid` points down, the title strips' middle one: AppKit puts
-// them on its own title bar's, higher, so their bar is made the strip's height and each is set on
-// it, the first `g_lead` points in, clear of a card's edge under them. AppKit lays
-// that bar out again as the window resizes, leaves full screen or changes key, so this runs then
-// too. In full screen the bar is AppKit's, and the lights stay where it puts them.
-static void place_lights(NSWindow *w) {
-    NSButton *close = [w standardWindowButton:NSWindowCloseButton];
-    NSView *bar = close.superview.superview;
-    if (!close || !bar || (w.styleMask & NSWindowStyleMaskFullScreen)) return;
-    CGFloat h = round(g_strip);
-    NSRect f = bar.frame;
-    if (f.size.height != h || f.origin.y != w.frame.size.height - h) {
-        f.size.height = h;
-        f.origin.y = w.frame.size.height - h;
-        bar.frame = f;
-    }
-    CGFloat dx = round(g_lead) - close.frame.origin.x;
-    for (NSWindowButton k = NSWindowCloseButton; k <= NSWindowZoomButton; k++) {
-        NSButton *b = [w standardWindowButton:k];
-        if (!b) continue;
-        NSView *row = b.superview;
-        if (row.frame.size.height != h) row.frame = NSMakeRect(row.frame.origin.x, 0, row.frame.size.width, h);
-        CGFloat y = round(h - g_mid - b.frame.size.height / 2);
-        if (b.frame.origin.y != y || dx != 0) [b setFrameOrigin:NSMakePoint(b.frame.origin.x + dx, y)];
-    }
-}
-
-// The strip's height, the line its lights stand on and where the first is, and an x range in it that stays clickable.
-void final_window_chrome(float h, float mid, float lead, float a0, float a1) {
-    bool moved = h != g_strip || mid != g_mid || lead != g_lead;
-    g_strip = h; g_mid = mid; g_lead = lead; g_a0 = a0; g_a1 = a1;
-    if (moved && g_win) place_lights(g_win);
-}
+// The strip's height, and an x range in it that stays clickable.
+void final_window_chrome(float h, float a0, float a1) { g_strip = h; g_a0 = a0; g_a1 = a1; }
 
 void final_window_hole(int32_t k, float a0, float a1) {
     if (k >= 0 && k < HOLES) { g_holes[k][0] = a0; g_holes[k][1] = a1; }
@@ -482,33 +450,6 @@ __attribute__((constructor)) static void hide_from_start(void) {
     }
 }
 
-// Restarted into an update with nobody asking (MarrowKit's `update` says so by MARROW_BEHIND): `ui` brings the app
-// to the front with its window, so until that window has stood two seconds, or the person comes to it, nothing does.
-static IMP g_ahead = NULL, g_ahead_plain = NULL;
-static void ahead_again(void) {
-    if (!g_ahead) return;
-    hidden_swap(NSApplication.class, @selector(activateIgnoringOtherApps:), g_ahead);
-    hidden_swap(NSApplication.class, @selector(activate), g_ahead_plain);
-    g_ahead = NULL;
-}
-__attribute__((constructor)) static void behind_from_start(void) {
-    if (!getenv("MARROW_BEHIND")) return;
-    unsetenv("MARROW_BEHIND");
-    if (hidden()) return;
-    g_ahead = class_getMethodImplementation(NSApplication.class, @selector(activateIgnoringOtherApps:));
-    g_ahead_plain = class_getMethodImplementation(NSApplication.class, @selector(activate));
-    hidden_swap(NSApplication.class, @selector(activateIgnoringOtherApps:), (IMP)hidden_activate);
-    hidden_swap(NSApplication.class, @selector(activate), (IMP)hidden_activate_plain);
-    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; ahead_again(); }];
-}
-
-static NSUserDefaults *prefs(void) {
-    static NSUserDefaults *debug = nil;
-    if (!debugging()) return NSUserDefaults.standardUserDefaults;
-    if (!debug) debug = [[NSUserDefaults alloc] initWithSuiteName:@"final.debug"];
-    return debug;
-}
-
 int32_t final_window_setup(void) {
     if (g_monitor) return 1;
     NSWindow *win = nil;
@@ -521,11 +462,6 @@ int32_t final_window_setup(void) {
     // is not where the next window opens.
     if (![NSProcessInfo.processInfo.arguments containsObject:@"--torn"]) [win setFrameAutosaveName:frame_name()];
     g_win = win;
-    place_lights(win);
-    for (NSNotificationName n in @[NSWindowDidResizeNotification, NSWindowDidEndLiveResizeNotification, NSWindowDidExitFullScreenNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeBackingPropertiesNotification]) {
-        [NSNotificationCenter.defaultCenter addObserverForName:n object:win queue:nil usingBlock:^(NSNotification *note) { place_lights(note.object); }];
-    }
-
     // Opened from a terminal, the window comes to the front, ready to type in. A test window
     // (FINAL_DEBUG=1 with FINAL_HIDE=1) stays where no one sees it instead: under the desktop,
     // never in front, with no Dock icon, so it takes neither the screen nor the keys from the
@@ -534,8 +470,6 @@ int32_t final_window_setup(void) {
     if (hidden()) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         under_desktop(win);
-    } else if (g_ahead) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ahead_again(); });
     } else {
         [NSApp activateIgnoringOtherApps:YES];
         [win makeKeyAndOrderFront:nil];
@@ -949,16 +883,6 @@ int32_t final_menu_path_show(const uint8_t *path, uint64_t len, int32_t line, in
     }
 }
 
-static NSString *pref_key(int32_t key) { return [NSString stringWithFormat:@"final.pref.%d", key]; }
-
-float final_pref_get(int32_t key) {
-    return [prefs() floatForKey:pref_key(key)];
-}
-
-void final_pref_set(int32_t key, float value) {
-    [prefs() setFloat:value forKey:pref_key(key)];
-}
-
 // Draws `img`, `w` by `h` pixels, as a PNG at `path`, scaled down so neither side passes `side`;
 // 1 on success.
 static int32_t write_png(NSImage *img, double w, double h, int32_t side, NSString *path) {
@@ -984,47 +908,6 @@ int32_t final_clip_image(void) {
     return [pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] ? 1 : 0;
 }
 
-// Writes the clipboard's image as a PNG at `path` (UTF-8, `len` bytes), scaled down so neither
-// side passes `side` pixels; 1 on success.
-int32_t final_clip_png(const uint8_t *path, uint64_t len, int32_t side) {
-    @autoreleasepool {
-        NSImage *img = [[NSImage alloc] initWithPasteboard:NSPasteboard.generalPasteboard];
-        NSBitmapImageRep *rep = nil;
-        for (NSImageRep *r in img.representations) {
-            if ([r isKindOfClass:[NSBitmapImageRep class]]) { rep = (NSBitmapImageRep *)r; break; }
-        }
-        NSInteger w = rep ? rep.pixelsWide : (NSInteger)img.size.width;
-        NSInteger h = rep ? rep.pixelsHigh : (NSInteger)img.size.height;
-        return write_png(img, w, h, side, utf8_string(path, len));
-    }
-}
-
-// The clipboard's text written as UTF-8 to `path`, 1 on success.
-int32_t final_clip_save(const uint8_t *path, uint64_t len) {
-    @autoreleasepool {
-        NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-        return s && write_to(s, path, len) ? 1 : 0;
-    }
-}
-
-// The files copied in Finder (file URLs on the clipboard) written as paths, one a line, to
-// `path`; gives how many, 0 when it holds none.
-int32_t final_clip_files(const uint8_t *path, uint64_t len) {
-    @autoreleasepool {
-        NSArray<NSURL *> *urls = [NSPasteboard.generalPasteboard readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-        NSMutableArray<NSString *> *paths = [NSMutableArray array];
-        for (NSURL *u in urls) if (u.path) [paths addObject:u.path];
-        return paths.count && write_to([paths componentsJoinedByString:@"\n"], path, len) ? (int32_t)paths.count : 0;
-    }
-}
-
-// The Dock icon: a badge with `unread` (none at 0), and a bounce when `bounce` is set while
-// the app is in the background.
-void final_window_dock(int32_t unread, int32_t bounce) {
-    NSApp.dockTile.badgeLabel = unread > 0 ? [NSString stringWithFormat:@"%d", unread] : nil;
-    if (bounce && !NSApp.isActive) [NSApp requestUserAttention:NSInformationalRequest];
-}
-
 // The size the window was last left at (its autosaved frame: the content fills it), so that it
 // opens at that size and its first frame is laid out for it; 0 when none is saved.
 static NSSize saved_size(void) {
@@ -1034,46 +917,18 @@ static NSSize saved_size(void) {
 float final_window_saved_w(void) { return saved_size().width; }
 float final_window_saved_h(void) { return saved_size().height; }
 
-// 1 while macOS shows the dark appearance, 0 for the light one.
-int32_t final_window_dark(void) {
-    NSAppearanceName n = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-    return [n isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
-}
-
 // 1 while Final is the app in front.
 int32_t final_window_active(void) {
     return NSApp.isActive ? 1 : 0;
 }
 
-// 1 while Reduce Motion is on in System Settings › Accessibility › Display.
-int32_t final_window_still(void) {
-    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
-}
-
-// What usage events say of the app and this Mac (usage/usage.blood's Common), written to `out` (its
-// length given back, 0 for none): 0 the app's version and 1 its build (Final.app's Info.plist;
-// none run bare), 2 macOS's major and 3 minor version, 4 the CPU's architecture, 5 the first
-// language the person prefers (its code alone: "en", "uk"); and
-// for dictation alone, never an event, 7: every language they prefer, in their order, a line each.
+// What the app is, written to `out` (its length given back, 0 for none): 0 its version, 1 its build and 2 where it
+// asks for updates (Final.app's Info.plist; none run bare); and for dictation 3, every language the person prefers, in
+// their order, a line each.
 int64_t final_window_about(int32_t which, uint8_t *out, uint64_t cap) {
     @autoreleasepool {
-        NSString *s = nil;
-        NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
-        if (which == 0) s = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
-        else if (which == 1) s = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
-        else if (which == 2) s = [NSString stringWithFormat:@"%ld", (long)os.majorVersion];
-        else if (which == 3) s = [NSString stringWithFormat:@"%ld", (long)os.minorVersion];
-#if defined(__arm64__)
-        else if (which == 4) s = @"arm64";
-#else
-        else if (which == 4) s = @"x86_64";
-#endif
-        else if (which == 5) {
-            NSString *l = NSLocale.preferredLanguages.firstObject;
-            s = l ? [[l componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject].lowercaseString : nil;
-        }
-        else if (which == 6) s = NSBundle.mainBundle.infoDictionary[@"MarrowUpdates"];
-        else if (which == 7) s = [NSLocale.preferredLanguages componentsJoinedByString:@"\n"];
+        NSString *s = which == 3 ? [NSLocale.preferredLanguages componentsJoinedByString:@"\n"]
+            : NSBundle.mainBundle.infoDictionary[which == 0 ? @"CFBundleShortVersionString" : which == 1 ? @"CFBundleVersion" : @"MarrowUpdates"];
         if (![s isKindOfClass:NSString.class]) return 0;
         const char *u = s.UTF8String;
         uint64_t n = u ? strlen(u) : 0;
@@ -1254,48 +1109,6 @@ int32_t final_clip_put_image(const uint8_t *path, uint64_t len) {
     }
 }
 
-// Files dropped on the window, newest last, until the window takes them.
-static NSMutableArray<NSString *> *g_drops = nil;
-
-static NSDragOperation final_drag_entered(id self, SEL _cmd, id<NSDraggingInfo> info) {
-    (void)self; (void)_cmd;
-    return [info.draggingPasteboard canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]
-        ? NSDragOperationCopy : NSDragOperationNone;
-}
-
-static BOOL final_drag_perform(id self, SEL _cmd, id<NSDraggingInfo> info) {
-    (void)self; (void)_cmd;
-    NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    if (!urls.count) return NO;
-    if (!g_drops) g_drops = [NSMutableArray array];
-    for (NSURL *u in urls) if (u.path) [g_drops addObject:u.path];
-    return YES;
-}
-
-// Lets the window take dropped files: the window passes drags its views decline to its
-// delegate, which learns the two dragging methods here. 1 once set up.
-int32_t final_window_drops(void) {
-    NSWindow *win = g_win;
-    if (!win || !win.delegate) return 0;
-    Class c = [(NSObject *)win.delegate class];
-    class_addMethod(c, @selector(draggingEntered:), (IMP)final_drag_entered, "Q@:@");
-    class_addMethod(c, @selector(draggingUpdated:), (IMP)final_drag_entered, "Q@:@");
-    class_addMethod(c, @selector(performDragOperation:), (IMP)final_drag_perform, "c@:@");
-    [win registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-    return 1;
-}
-
-// Writes the dropped files' paths, one a line, to `path` and forgets them; gives how many.
-int32_t final_window_take_drops(const uint8_t *path, uint64_t len) {
-    if (!g_drops.count) return 0;
-    @autoreleasepool {
-        NSString *all = [g_drops componentsJoinedByString:@"\n"];
-        int32_t n = (int32_t)g_drops.count;
-        [g_drops removeAllObjects];
-        return write_to(all, path, len) ? n : 0;
-    }
-}
-
 // Converts the image file at `src` to a PNG at `dst`, sides at most `side` pixels; 1 on success.
 int32_t final_window_png(const uint8_t *src, uint64_t slen, const uint8_t *dst, uint64_t dlen, int32_t side) {
     @autoreleasepool {
@@ -1465,76 +1278,6 @@ int32_t final_window_choose_folder(const uint8_t *path, uint64_t len) {
     }
 }
 
-// Banners for turns that end while Final is behind another app. macOS keeps them for a bundle
-// only: run bare (`blood run`), there is no bundle identifier and these do nothing and give 0.
-// A click keeps the chat's id for `final_notify_take` and brings Final forward; one that comes
-// while Final is in front shows nothing.
-@interface FinalBanners : NSObject <UNUserNotificationCenterDelegate>
-@end
-
-static NSString *g_banner_chat = nil;
-
-@implementation FinalBanners
-- (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)n
-         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
-    done(UNNotificationPresentationOptionNone);
-}
-- (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)r
-         withCompletionHandler:(void (^)(void))done {
-    NSString *chat = r.notification.request.content.userInfo[@"chat"];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if ([chat isKindOfClass:NSString.class]) g_banner_chat = chat;
-        [NSApp activateIgnoringOtherApps:YES];
-    });
-    done();
-}
-@end
-
-static FinalBanners *g_banners = nil;
-
-static UNUserNotificationCenter *final_banner_center(void) {
-    if (!NSBundle.mainBundle.bundleIdentifier) return nil;
-    UNUserNotificationCenter *c = UNUserNotificationCenter.currentNotificationCenter;
-    if (!g_banners) { g_banners = [FinalBanners new]; c.delegate = g_banners; }
-    return c;
-}
-
-// Asks macOS once for banners with their sound; 1 when it was asked.
-int32_t final_notify_ask(void) {
-    UNUserNotificationCenter *c = final_banner_center();
-    if (!c) return 0;
-    [c requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound completionHandler:^(BOOL ok, NSError *e) {}];
-    return 1;
-}
-
-// Shows a banner with `title` and `body` for `chat`, one per `key` (a turn of it); 1 when posted.
-int32_t final_notify_post(const uint8_t *title, uint64_t tlen, const uint8_t *body, uint64_t blen,
-                          const uint8_t *chat, uint64_t clen, const uint8_t *key, uint64_t klen) {
-    UNUserNotificationCenter *c = final_banner_center();
-    if (!c) return 0;
-    @autoreleasepool {
-        UNMutableNotificationContent *n = [UNMutableNotificationContent new];
-        n.title = utf8_string(title, tlen) ?: @"";
-        n.body = utf8_string(body, blen) ?: @"";
-        n.sound = UNNotificationSound.defaultSound;
-        NSString *id = utf8_string(chat, clen) ?: @"";
-        n.threadIdentifier = id;
-        n.userInfo = @{ @"chat": id };
-        [c addNotificationRequest:[UNNotificationRequest requestWithIdentifier:utf8_string(key, klen) ?: @"" content:n trigger:nil] withCompletionHandler:nil];
-        return 1;
-    }
-}
-
-// Writes the id of the chat whose banner was clicked to `path` and forgets it; 1 when there was one.
-int32_t final_notify_take(const uint8_t *path, uint64_t len) {
-    if (!final_banner_center() || !g_banner_chat) return 0;
-    @autoreleasepool {
-        NSString *id = g_banner_chat;
-        g_banner_chat = nil;
-        return write_to(id, path, len) ? 1 : 0;
-    }
-}
-
 // Grows the window, its top left kept, until its content is at least w by h points, as much of
 // it as the screen holds: a split's groups each keep their least, so the window grows rather
 // than squeeze them (`least_window` in groups.blood). Never shrinks it.
@@ -1622,22 +1365,6 @@ int32_t final_window_put(float x, float y, float w, float h, int32_t display, in
     [win setFrame:NSMakeRect(v.origin.x + x, NSMaxY(v) - y - h, w, h) display:YES animate:NO];
     return 1;
 }
-
-// Brings the window to the front, ready to type in, as a click on it would.
-void final_window_front(void) {
-    NSWindow *win = main_window();
-    if (!win) return;
-    if (win.isMiniaturized) [win deminiaturize:nil];
-    [NSApp activateIgnoringOtherApps:YES];
-    [win makeKeyAndOrderFront:nil];
-}
-
-// Closes the window as its close button does.
-void final_window_close(void) {
-    NSWindow *win = main_window();
-    if (win) dispatch_async(dispatch_get_main_queue(), ^{ [win performClose:nil]; });
-}
-
 
 // The secret dialog's field (settings/secret_dialog.blood, settings/secret_dialog_view.blood). The dialog is the window's own, but
 // what is typed in it (an API key, a sign-in's code) is only ever in an NSSecureTextField laid over

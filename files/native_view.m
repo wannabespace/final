@@ -329,17 +329,6 @@ int64_t final_show_icon(const uint8_t *path, uint64_t len, int32_t side, uint8_t
     }
 }
 
-// Puts the file at path on the clipboard as Finder's Copy does; 1 when it did.
-int32_t final_clip_put_file(const uint8_t *path, uint64_t len) {
-    @autoreleasepool {
-        NSString *p = show_string(path, len);
-        if (!p) return 0;
-        NSPasteboard *pb = NSPasteboard.generalPasteboard;
-        [pb clearContents];
-        return [pb writeObjects:@[[NSURL fileURLWithPath:p]]] ? 1 : 0;
-    }
-}
-
 // Each slot's view, in a clipping box of its own laid in the window's content view over the Metal
 // view, so ui routes the pointer to it as a hosted sibling.
 static NSMutableDictionary<NSNumber *, NSView *> *g_show_boxes = nil;
