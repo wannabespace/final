@@ -78,17 +78,55 @@ pub fn link_in(mut scene: ui.Scene<Msg>, mut a: App, x: f32, y: f32) -> str {
     out
 }
 
+/// Puts up the menu of `lines` for `of`: which line was picked (-1 none), or `.None` where it is drawn and answers later
+/// (window/drawn_menu.blood).
+priv fn ask_menu(mut a: App, lines: str, x: f32, y: f32, of: PopOf) -> Option<i32> needs { Menu } {
+    if ON_MAC { return .Some(Menu.context_show(lines)) }
+    a.pop_open(lines, x, y, of)
+    .None
+}
+
+/// What the line taken in the drawn menu does.
+priv fn pop_did(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost, Menu } {
+    let .Some(k) = a.pop.took else { return }
+    a.pop.took = .None
+    match a.pop.of.clone() {
+        .Nothing => (),
+        .Acts { thing, items, of } => take_row(mut r, mut a, thing, items, of, k),
+        .File { file } => image_act(mut r, mut a, file, k),
+        .Path { path, line, col, far } => {
+            let act = if far { 3 } else { k + 1 }
+            if act == 3 { let _ = r.send(mut a, Win.Main, Msg.Copy { key: "path", text: path.clone() }, update) } else { Menu.open_path(path, line.to_i32(), col.to_i32(), if act == 2 { 1 } else { 0 }) }
+            if path_event(act, far, usage.Via.ContextMenu) is .Some(e) { a.record(e) }
+        },
+    }
+}
+
+/// Does line `k` of a menu whose lines are items `of` of `items`.
+priv fn take_row(mut r: ui.app.Runner<Win, Msg>, mut a: App, thing: Thing, items: Vec<Act>, of: Vec<i64>, k: i32) needs { ui.WindowHost, Menu } {
+    if k < 0 || k.to_u64() >= of.len() || of[k.to_u64()] < 0 { return }
+    take_act(mut r, mut a, thing, items[of[k.to_u64()].to_u64()])
+}
+
 /// A right click over a picture or a file a reply shows, drawn from `file`: Open (in the viewer, or
 /// in its app for one the viewer does not take), Open in Default App, Attach to Message, Copy (the
 /// image, else the file), and Show in Finder, or Copy Path for one from another machine.
-priv fn image_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, file: str) needs { ui.WindowHost, Menu } {
+priv fn image_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, file: str, x: f32, y: f32) needs { ui.WindowHost, Menu } {
+    let pic = a.pictures.find(|p| p.file == file)
+    let far = if pic is .Some(p) { remote_of(p.at) is .Some(_) } else { false }
+    let image = if pic is .Some(p) { p.form == .Picture } else { true }
+    let large = image || native_how(a, file) > 0
+    let last = if far { "Copy Path\tlink" } else { "${SHOW_IN_FOLDER}\tfolder" }
+    let lines = "Open\t${if large { "photo" } else { "arrow.up.forward.app" }}\nOpen in Default App\tarrow.up.forward.app\nAttach to Message\tpaperclip\n${if image { "Copy Image" } else { "Copy File" }}\tdoc.on.doc\n${last}"
+    if ask_menu(mut a, lines, x, y, PopOf.File { file: file.clone() }) is .Some(k) { image_act(mut r, mut a, file, k) }
+}
+
+/// Does item `k` of that menu.
+priv fn image_act(mut r: ui.app.Runner<Win, Msg>, mut a: App, file: str, k: i32) needs { ui.WindowHost, Menu } {
     let pic = a.pictures.find(|p| p.file == file)
     let far = if pic is .Some(p) { remote_of(p.at) is .Some(_) } else { false }
     let chat = if pic is .Some(p) { p.chat.clone() } else { a.chats[a.current].id.clone() }
-    let image = if pic is .Some(p) { p.form == .Picture } else { true }
-    let large = image || native_how(a, file) > 0
-    let last = if far { "Copy Path\tlink" } else { "Show in Finder\tfolder" }
-    let k = Menu.context_show("Open\t${if large { "photo" } else { "arrow.up.forward.app" }}\nOpen in Default App\tarrow.up.forward.app\nAttach to Message\tpaperclip\n${if image { "Copy Image" } else { "Copy File" }}\tdoc.on.doc\n${last}")
+    let large = (if pic is .Some(p) { p.form == .Picture } else { true }) || native_how(a, file) > 0
     a.usage.via = usage.Via.ContextMenu
     for e in picture_menu_events(k, far) { a.record(e) }
     if k == 0 && large { let _ = r.send(mut a, Win.Main, Msg.OpenImage { path: file.clone(), from: ui.Id.none(), all: [] }, update) }
@@ -107,11 +145,15 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
     // Over a picture (a reply's, or a sent thumbnail; the composer's has its own): what its
     // buttons do, and Open.
     if probed.starts_with("image\t") && !a.chats[a.current].images.contains(probed[6..probed.len()].clone()) {
-        image_menu(mut r, mut a, probed[6..probed.len()].clone())
+        image_menu(mut r, mut a, probed[6..probed.len()].clone(), x, y)
         return
     }
     // Over a path: what Finder does with it (Open, Reveal in Finder, Open With, Copy Path).
     if a.path_target(probed, a.chats[a.current].cwd) is .Some((path, line, col, far)) {
+        if !ON_MAC {
+            a.pop_open(if far { "Copy Path" } else { "Open\n$SHOW_IN_FOLDER\nCopy Path" }, x, y, PopOf.Path { path, line, col, far })
+            return
+        }
         let k = Menu.path_show(path, line.to_i32(), col.to_i32(), if far { 1 } else { 0 })
         if path_event(k, far, usage.Via.ContextMenu) is .Some(e) { a.record(e) }
         return
@@ -125,9 +167,7 @@ priv fn context_menu(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: f32, y: f32)
         return
     }
     let (lines, of) = menu_lines(a, items)
-    let k = Menu.context_show(lines)
-    if k < 0 || k.to_u64() >= of.len() || of[k.to_u64()] < 0 { return }
-    take_act(mut r, mut a, thing, items[of[k.to_u64()].to_u64()])
+    if ask_menu(mut a, lines, x, y, PopOf.Acts { thing: thing.clone(), items: items.clone(), of: of.clone() }) is .Some(k) { take_row(mut r, mut a, thing, items, of, k) }
 }
 
 /// What lies under `x`, `y` (`thing_at`, or the web address a click there opens, `probed` by

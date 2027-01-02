@@ -40,7 +40,7 @@ priv fn open_updates(testing: bool) -> (Vec<updater.Updates>, str) needs { std.s
     (move updates, why)
 }
 
-priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move updates: Vec<updater.Updates>, still_here: str) needs { ui.WindowHost, hotkeys.Keyboard, std.sys.Host, std.os.Libc, Menu, LoginItem, Secret, pty.PtySys } {
+priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move updates: Vec<updater.Updates>, still_here: str, mut desk: Desk) needs { ui.WindowHost, hotkeys.Keyboard, std.sys.Host, std.sys.FsSys, std.os.Libc, native.Desk, Letterbox, Menu, LoginItem, Secret, pty.PtySys } {
     std.sys.Process.ignore_sigpipe()
     a.updates.version = about_mac(0)
     let updates_said = ""
@@ -285,6 +285,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         a.relist()
     }) {
         a.list_off()
+        if !ON_MAC { desk_asks(mut desk, mut r, mut a, debug && (std.sys.Env.var("FINAL_OPEN") ?? "") == "none") }
         if layout.follow() {
             if !layout.twins.is_empty() { a.twins = layout.twins.clone() }
             r.invalidate(Win.Main)
@@ -471,7 +472,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         if key_given(mut a) { r.invalidate(Win.Main) }
         let login_home = std.sys.Env.var("HOME") ?? ""
         if sync_login(mut a, mut logins, a.settings.forget is .None && !jobs.busy("account"), login_home, tools_path(login_home, std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), login_time()) { r.invalidate(Win.Main) }
-        if sync_code(mut a, logins) { r.invalidate(Win.Main) }
+        if sync_code(mut a, mut logins) { r.invalidate(Win.Main) }
         if sync_mcp(mut a, mut jobs, mut mcp_logins, login_home) { r.invalidate(Win.Main) }
         if sync_dictation(mut a, mut listeners, mut jobs, debug, std.sys.Env.var("FINAL_DICTATE") ?? "") { r.invalidate(Win.Main) }
         let _ = kept.save("dictation-language", a.dictation.code)
@@ -581,7 +582,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
                 let reveal = a.held || Menu.cmd_held() == 1
                 if debug { opened("${if far { "menu" } else if reveal { "reveal" } else { "open" }} $path $line $col") }
                 if !(debug && (std.sys.Env.var("FINAL_OPEN") ?? "") == "none") {
-                    if far { if path_event(Menu.path_show(path, 0, 0, 1), true, usage.Via.Window) is .Some(e) { a.record(e) } } else { Menu.open_path(path, line.to_i32(), col.to_i32(), if reveal { 1 } else { 0 }) }
+                    if far && !ON_MAC { let (px, py) = pointer_of(mut r); a.pop_open("Copy Path", px, py, PopOf.Path { path: path.clone(), line: 0, col: 0, far: true }) } else if far { if path_event(Menu.path_show(path, 0, 0, 1), true, usage.Via.Window) is .Some(e) { a.record(e) } } else { Menu.open_path(path, line.to_i32(), col.to_i32(), if reveal { 1 } else { 0 }) }
                 }
             }
         }
@@ -598,7 +599,8 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
                 write_quiet(path, svg_scaled(drawn.1, large_scale(drawn.0.width, drawn.0.height)))
                 prune_pictures(a.home)
                 if debug { opened("diagram $path") }
-                a.open_viewer(path, ui.Id { bits: from }, [])
+                // Drawn from its file by the system's app where the window reads no SVG.
+                if ON_MAC { a.open_viewer(path, ui.Id { bits: from }, []) } else { a.open_in_app(path) }
             }
         }
         a.diagram = .None
@@ -698,6 +700,11 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
         if a.coming is .Some(_) { r.invalidate(Win.Main) }
         let click = Menu.context_take()
         if click >= 0 { context_menu(mut r, mut a, (click >> 32).to_f64().to_f32(), (click & 4294967295).to_f64().to_f32()) }
+        if !ON_MAC {
+            // Its anchor is known a frame after it opens.
+            if a.shows(Panel.Pop) && a.root.rect(pop_id()) is .None { r.invalidate(Win.Main) }
+            if a.pop.took is .Some(_) { pop_did(mut r, mut a); r.invalidate(Win.Main) }
+        }
         let middle = Menu.middle_take()
         if middle >= 0 { middle_click(mut r, mut a, (middle >> 32).to_f64().to_f32(), (middle & 4294967295).to_f64().to_f32()) }
         // Short of memory, what is not shown goes, and what that frees is given back once the pictures are let go too.
@@ -1005,6 +1012,7 @@ priv fn run(mut r: ui.app.Runner<Win, Msg>, mut a: App, testing: bool, move upda
             if a.drafts != seen_drafts { seen_drafts = a.drafts.clone() }
             drafts_going = going
         }
+        if !ON_MAC && desk_turn(mut desk, mut r, mut a) { r.invalidate(Win.Main) }
         a.list_after(false)
         // Debugging only: where updates stand, a line of `$HOME/.final/updates` as that changes.
         if testing {
@@ -1101,9 +1109,12 @@ pub fn main() -> u8 {
         let launched: Option<u8> = if torn { .None } else { provide { std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { launch_main(args, app) } }
         if launched is .Some(code) { return code }
     }
-    provide { ui.WindowHost, hotkeys.Keyboard, std.sys.Host, std.sys.FsSys, std.os.Libc, Menu, LoginSys, MacLogin, Secret, pty.PtySys } {
+    provide { ui.WindowHost, hotkeys.Keyboard, std.sys.Host, std.sys.FsSys, std.os.Libc, native.Desk, Letterbox, Menu, LoginSys, MacLogin, Secret, pty.PtySys } {
         let testing = (std.sys.Env.var("FINAL_DEBUG") ?? "") == "1"
         let (updates, still_here) = open_updates(testing)
+        let desk = desk_open()
+        // Before a server is looked for, so the one that runs hears of a later build and goes.
+        if !ON_MAC { let _ = place_server(std.sys.Process.self_path() ?? "", std.sys.Env.var("HOME") ?? "") }
         let a = App.new(folder(), "${std.time.wall_ns()}")
         if read_torn(std.os.args()) is .Some(_) {
             a.opens_w = TORN_W
@@ -1122,7 +1133,8 @@ pub fn main() -> u8 {
         a.face = "$fonts/Geist-Regular.ttf"
         // The makers' logos, a letter each (assets/fonts/marks.py), in the kit's slot for an app's own marks.
         r.font(OWN, "$fonts/FinalMarks.ttf")
-        run(mut r, mut a, testing, move updates, still_here)
+        run(mut r, mut a, testing, move updates, still_here, mut desk)
+        if !ON_MAC { desk.sys.close() }
         0
     }
 }
