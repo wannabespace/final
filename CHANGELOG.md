@@ -40,6 +40,14 @@ Machines
 
 - A machine only this Mac reaches, one of its OrbStack or behind a jump host, can be added to your other computers too:
   they go to it through this Mac while it is awake. One that is stopped is not started by that.
+- A change of network or a lost link is noticed in about ten seconds while you look at Final, not most of a minute, and a
+  machine that did not answer is tried again every quarter of a minute. Nothing red shows for what mends itself.
+- A chat of another machine opens with its messages at once, with no empty moment first.
+- A message sent as the network drops and comes back reaches the agent once: what the old link still delivers does not
+  count. From the phones as well.
+- A machine that does not answer no longer holds up the files and branches of the others, and Final never starts a stopped
+  one to look at a folder. A picture that did not come from a machine comes once it answers.
+- What an agent has said stays when Final's server there is stopped in the middle of a reply.
 
 Subagents on other machines
 

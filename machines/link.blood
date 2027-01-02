@@ -37,6 +37,11 @@ priv struct Link {
     checked: bool = false,
     /// When a connection being made must have said something more by, else its machine does not answer.
     due: i64 = 0,
+    /// On another machine: when it last said something, and when the last connection to it ended.
+    heard: i64 = 0,
+    ended: i64 = 0,
+    /// On another machine: what its server knows this link by, however often it is made (`link`).
+    word: str = "",
 }
 
 /// The builds of Final this app can put on another machine: Linux ones from `servers` in the
@@ -136,6 +141,25 @@ priv fn owe(mut l: Link, line: str) needs { std.sys.Clock } {
 
 pub const ECHO_WAIT: i64 = 3000000000
 
+/// While the person looks at the window: how long a joined link says nothing before it is asked for a sign
+/// (`listen`) and how long that may take, and the longest a machine that did not answer waits to be tried again.
+pub const QUIET_MOST: i64 = 5000000000
+pub const SIGN_WAIT: i64 = 5000000000
+pub const SEEN_RETRY: i64 = 15000000000
+
+/// Asks a joined link that has been quiet what its server's build is, which every server answers at once, or it is
+/// taken for dead as one that owes an echo is: a network that changed leaves ssh waiting for most of a minute on a
+/// connection that is gone. Not with more to write, which the answer would wait behind, nor twice while one
+/// message waits (`checked`): a large picture on a slow line would be begun again without end.
+priv fn listen(mut l: Link, now: i64) {
+    if !l.joined || l.checked || l.owed > 0 || l.outbox.len() > 0 || now - l.heard < QUIET_MOST { return }
+    l.outbox.push_str("build\t0\n")
+    l.owed = now + SIGN_WAIT
+}
+
+/// When a link whose last connection ended at `ended` is tried again while the person looks: not only at `retry`.
+pub fn retry_seen(retry: i64, ended: i64) -> i64 { if retry == NEVER { retry } else { std.num.min(retry, ended + SEEN_RETRY) } }
+
 /// How long a connection being made may say and take nothing: ssh gives up on a machine it cannot reach in
 /// ten seconds, and one it reached has its server started and answering in ten more.
 pub const JOIN_WAIT: i64 = 40000000000
@@ -148,8 +172,11 @@ pub fn overdue(joined: bool, due: i64, now: i64) -> bool { !joined && due > 0 &&
 /// lost; one never made says why, with nothing `said` too.
 pub fn link_lost(joined: bool, said: str, name: str) -> (str, bool) {
     if joined { return ("Lost $name, connecting again…", false) }
-    (if lasting(said) { trouble(said, name) } else { "${trouble(said, name)} Trying again…" }, true)
+    (if lasting(said) { trouble(said, name) } else { "${trouble(said, name)} $TRIES_AGAIN" }, true)
 }
+
+/// How the words end of a link that is made again with nobody's help.
+pub const TRIES_AGAIN: str = "Trying again…"
 
 /// What a tie's command says of a machine its provider says is stopped.
 pub const ASLEEP: str = "final-asleep"
@@ -198,6 +225,11 @@ priv fn reach_wanted(mut l: Link, mut far: Vec<std.sys.IoChild>, mut a: App, r: 
     let wake = l.asleep && a.wakes.contains(m)
     if wake { l.retry = 0 }
     if l.checked && !a.owes(m) { l.checked = false }
+    if a.active {
+        if !l.joined && !l.asleep && far.is_empty() && l.ended > 0 { l.retry = retry_seen(l.retry, l.ended) }
+        // A sandbox paid by the hour may rest when nothing is said to it.
+        if r.via != "boat" { listen(mut l, std.time.wall_ns()) }
+    }
     let was = l.starting
     let up = reach_far(mut l, mut far, r, tie, wake, mut note, mut failed)
     if l.starting {
@@ -252,6 +284,7 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
     // Anything it says is an answer; none in time, and it is dead whatever ssh thinks.
     if moved {
         l.owed = 0
+        l.heard = std.time.wall_ns()
         l.due = std.num.max(l.due, std.time.wall_ns() + JOIN_WAIT)
     }
     if alive && overdue(l.joined, l.due, std.time.wall_ns()) {
@@ -265,7 +298,11 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
     let again = false
     let other = ""
     for line in take_lines(mut l.inbox) {
-        if l.joined { out.push(line.clone()) } else if line == ATTACHED { l.outbox.push_str(hello) } else if line.starts_with("build\t") {
+        // The build of one joined answers `listen`: nothing to show.
+        if l.joined { if !line.starts_with("build\t") { out.push(line.clone()) } } else if line == ATTACHED {
+            if l.word.is_empty() { l.word = "${std.time.wall_ns()}" }
+            l.outbox.push_str("link\t${l.word}\n$hello")
+        } else if line.starts_with("build\t") {
             other = other_final(line, r.name())
             if !other.is_empty() { alive = false; break }
             l.joined = true
@@ -294,6 +331,7 @@ priv fn pump_far(mut l: Link, mut far: Vec<std.sys.IoChild>, r: Remote, hello: s
     if !alive || again {
         (far.remove(0) ?? return (out, joined, true)).abort()
         l.owed = 0
+        l.ended = std.time.wall_ns()
         l.starting = false
         l.asleep = !again && !l.joined && (l.said.contains(ASLEEP) || !l.unstarted.is_empty() || stopped_said(l.said))
         if again { l.retry = 0 } else if l.asleep {

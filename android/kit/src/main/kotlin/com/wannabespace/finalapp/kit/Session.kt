@@ -474,6 +474,10 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         kick = null
     }
 
+    /** What the machine's server knows this link by, however often it is made: the one before it is over then, and
+     *  nothing that still comes by it counts (`link` in server/server.blood). */
+    private val word = java.util.UUID.randomUUID().toString()
+
     private suspend fun run() {
         while (true) {
             var joined = false
@@ -491,7 +495,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
                             if (l == "whole") settle() else receive(l)
                         } else if (l == Script.ATTACHED) {
                             // Its build first, whose answer says whether the two speak the same lines.
-                            ch.write("build\t0\nstore\nkeys\nlimits\naccounts\nhello\t$path\n")
+                            ch.write("link\t$word\nbuild\t0\nstore\nkeys\nlimits\naccounts\nhello\t$path\n")
                             // Who this phone is, by the link of the machine's every chat alone.
                             if (path == "*") ch.write(deviceLine(Kept.deviceName, KeyStore.publicLine, Kept.version))
                         } else if (l.startsWith("build\t")) {
