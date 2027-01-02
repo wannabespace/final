@@ -449,8 +449,9 @@ static BOOL hidden_policy(id self, SEL cmd, NSApplicationActivationPolicy p) {
 static void hidden_activate(id self, SEL cmd, BOOL others) { (void)self; (void)cmd; (void)others; }
 static void hidden_activate_plain(id self, SEL cmd) { (void)self; (void)cmd; }
 static BOOL hidden_no_key(id self, SEL cmd) { (void)self; (void)cmd; return NO; }
+// Right under the desktop is where macOS 27 has the window over the wallpaper.
 static void under_desktop(NSWindow *w) {
-    [w setLevel:CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1];
+    [w setLevel:CGWindowLevelForKey(kCGMinimumWindowLevelKey)];
     [w orderBack:nil];
 }
 static void hidden_front(id self, SEL cmd, id sender) { (void)cmd; (void)sender; under_desktop(self); }
@@ -532,8 +533,7 @@ int32_t final_window_setup(void) {
     // lines still drive it and screencapture -l still shoots it.
     if (hidden()) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        [win setLevel:CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1];
-        [win orderBack:nil];
+        under_desktop(win);
     } else if (g_ahead) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ahead_again(); });
     } else {
