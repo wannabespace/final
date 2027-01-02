@@ -138,6 +138,9 @@ fun lastLine(out: String): String = out.split('\n').map { it.trim() }.lastOrNull
 /** A folder the server has chats in, and how many. */
 data class ProjectAt(val path: String, val chats: Int)
 
+/** Why the folders could not be read, as Script.projects printed it (STORE_UNREAD in cli/commands.blood). */
+fun unreadChats(out: String): String? = out.split('\n').firstOrNull { it.startsWith("final: could not read the chats here") }?.drop(7)
+
 /** The folders the server has chats in, from what Script.projects printed: each project's folder once
  *  (a worktree's chats count for its repository), newest first. */
 fun parseProjects(out: String): List<ProjectAt> =

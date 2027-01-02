@@ -1,0 +1,46 @@
+namespace final
+
+// The store under many commands at once, with the executable `FINAL_E2E_BIN` names in a scratch HOME. Skipped without
+// it, as the others: `blood test server/store/store_e2e_tests.blood --timeout=300`.
+
+/// Runs Final `$2` in HOME `$1` with `$3` as the CLI: five times over, while others read the store, six subagents are
+/// started at once and the server is killed as the third is answered for. Prints each that was answered for and is not
+/// in the store, each read that failed, and what the server could not keep.
+priv const STORE_E2E: str = r#"H=$1 B=$2
+export HOME="$H" PATH="$H/.local/bin:/usr/bin:/bin" FINAL_DEBUG=1 FINAL_CHAT=
+mkdir -p "$H/.local/bin" "$H/log" "$H/proj" "$H/out"
+cp "$3" "$H/.local/bin/claude"; chmod +x "$H/.local/bin/claude"
+cd "$H/proj" || exit 1
+ids() { cat "$H/out/$1"* 2>/dev/null | grep '^[0-9]*-[0-9]*$'; }
+for r in 1 2 3 4 5; do
+  me=$("$B" chat hello 2>&1 | sed -n 's/^final: chat \([0-9-]*\).*/\1/p')
+  [ -n "$me" ] || { echo "no chat $r"; exit 0; }
+  pid=$(ps axeww -o pid=,command= | grep -F "HOME=$H " | grep -e ' --serve' | grep -v grep | awk '{ print $1 }')
+  for i in 1 2 3; do (while [ ! -e "$H/stop$r" ]; do "$B" projects >/dev/null 2>"$H/err$r$i" || echo "a read failed: $(cat "$H/err$r$i")"; done) & done
+  for i in 1 2 3 4 5 6; do (FINAL_CHAT=$me "$B" spawn hello >"$H/out/$r$i" 2>/dev/null) & done
+  n=0
+  while [ "$(ids $r | wc -l)" -lt 3 ] && [ $n -lt 400 ]; do sleep 0.02; n=$((n + 1)); done
+  kill -9 $pid
+  echo >"$H/stop$r"
+  wait
+done
+"$B" export "$H/logs" >/dev/null
+for id in $(ids ''); do grep -q '^user' "$H/logs/$id.log" 2>/dev/null || echo "lost $id"; done
+[ "$(ids '' | wc -l)" -ge 15 ] || echo "too few were answered for"
+grep 'could not keep' "$H/.final/server.log"
+exit 0
+"#
+
+test "what a command was answered for is in the store as the server is killed, however many read it" {
+    provide { std.sys.Host } {
+        let bin = std.sys.Env.var("FINAL_E2E_BIN") ?? ""
+        if bin.is_empty() { return }
+        let err = ""
+        let top = (run_tool("/bin/sh", ["-c", "cd -P -- \"$$(mktemp -d)\" && pwd -P"], "/", mut err) ?? "").trim()
+        assert top.starts_with("/")
+        let wrong = (run_tool("/bin/sh", ["-c", STORE_E2E, "sh", top.clone(), bin, "server/chats/e2e_agent.py"], "", mut err) ?? "failed: $err").trim()
+        let _ = far_sh(CARRY_E2E_KILL, [top.clone()])
+        if !wrong.is_empty() { std.sys.Stdio.eprintln("$wrong In $top") }
+        assert wrong.is_empty()
+    }
+}

@@ -255,6 +255,10 @@ priv fn serve_alone(home: str, path: str) needs { std.sys.Host, std.os.Libc, Vis
     s.code = server_code(s.exe)
     s.me = (std.sys.Fs.read_text("$home/.final/device") ?? "").trim().clone()
     s.load()
+    // Held open while the server runs: a save opens the store and closes it, and the last to close one folds `-wal` in
+    // with the whole file locked, which every other program that reads it at that moment had to wait for.
+    let held = Vec.new_linear<Sql>()
+    let _ = try { held.push(Sql.read(store_path(home))?); true } catch { SqlError { .. } => false }
     s.see_running(home)
     // The first goes on before any window can say a word to it.
     s.tick_restart(std.time.wall_ns())
@@ -285,7 +289,7 @@ priv fn serve_alone(home: str, path: str) needs { std.sys.Host, std.os.Libc, Vis
             s.ticked = at
             s.tick(at)
         }
-        if !s.unkept.is_empty() && at - kept_at >= KEEP_EVERY {
+        if s.owes_store() && at - kept_at >= KEEP_EVERY {
             s.keep_again()
             kept_at = std.time.wall_ns()
         }
@@ -340,13 +344,18 @@ priv fn serve_alone(home: str, path: str) needs { std.sys.Host, std.os.Libc, Vis
             running = false
             for c in 0..s.chats.len() { s.persist(c) }
             // Nothing of this server is left once it ends: a store that is held is waited for.
-            while !s.unkept.is_empty() && std.time.wall_ns() - now < KEEP_LAST {
+            while s.owes_store() && std.time.wall_ns() - now < KEEP_LAST {
                 s.keep_again()
                 std.time.sleep(std.time.millis(100))
             }
         }
         std.time.sleep(std.time.millis(10))
     }
+    for id in s.unkept { std.sys.Stdio.eprintln("final: the server ended before the store took the last of chat $id") }
+    for o in s.owed { std.sys.Stdio.eprintln("final: the server ended before the store took its ${o.0}") }
+    Vec.drain_with(move held) { move db => db.close() }
+    // Now the last to close it: what is in `-wal` goes into the file.
+    if std.sys.Fs.exists(store_path(home)) ?? false { let _ = try { store_at(home)?.close(); true } catch { SqlError { .. } => false } }
     // The path goes first, so a window that sees this server gone never finds its socket.
     std.os.unlink_quiet(path)
     close_fd(listener)

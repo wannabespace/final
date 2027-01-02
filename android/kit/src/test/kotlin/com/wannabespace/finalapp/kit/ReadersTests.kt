@@ -74,6 +74,7 @@ class ReadersTests {
     }
 
     @Test fun projectsAndFolders() {
+        expect(unreadChats("final: could not read the chats here (database is locked)\n") == "could not read the chats here (database is locked)" && unreadChats("cwd\t/a\n") == null)
         val p = parseProjects("cwd\t/a\n\ncwd\t/b\n\ncwd\t/a.worktrees/x\n")
         expect(p.map { it.path } == listOf("/a", "/b"))
         expect(p[0].chats == 2)

@@ -144,7 +144,9 @@ class Machine(remote: Remote, val provider: Provider, title: String = "", privat
     /** Asks the server's machine which folders it has chats in. */
     suspend fun loadProjects() {
         try {
-            projects = parseProjects(run(Script.projects))
+            val out = run(Script.projects)
+            unreadChats(out)?.let { throw SSHFailure.Other(it) }
+            projects = parseProjects(out)
             if (state is LinkState.Failed) state = LinkState.Idle
         } catch (e: SSHFailure.NewHost) {
             // connection() has said so in [state].

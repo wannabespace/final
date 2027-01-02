@@ -79,6 +79,8 @@ pub struct Server {
     saved: Vec<u64> = [],
     /// The chats the store failed to keep, said once in the log until it keeps them again.
     unkept: Vec<str> = [],
+    /// What of `state` the store did not take, by its key, and whether the log says so: tried again (`keep_again`).
+    owed: Vec<(str, str, bool)> = [],
     /// The `list` line the windows that take them last heard of each chat ("" for none).
     lists: Vec<str> = [],
     /// What windows on other folders last heard of each chat (`Server.brief`): "" for nothing.
@@ -203,10 +205,13 @@ pub fn Server.tell_list(mut s: Server, c: u64) {
     for k in 0..s.clients.len() { if s.sees(k, c) && !s.follows(k, c) { s.clients[k].outbox.push_str(line) } }
 }
 
-/// Brings folded chat `c`'s transcript and log back from its file before anything changes it.
+/// Brings folded chat `c`'s transcript and log back from its file before anything changes it. A store that cannot be
+/// read leaves it folded: what comes to it meanwhile waits in its log and goes after what the store has (`persist`).
 pub fn Server.warm(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
     if s.chats[c].whole { return }
-    let recs = s.stored(c, 0, ALL_RECORDS)
+    let recs = s.stored(c, 0, ALL_RECORDS) ?? return
+    let kept = recs.len()
+    if c < s.logs.len() { recs.append_cloned(s.logs[c]) }
     let back = Chat.read_log(s.chats[c].id, log_text(s.chats[c].cwd, recs))
     s.chats[c].whole = true
     let .Some((chat, log)) = move back else { return }
@@ -218,7 +223,7 @@ pub fn Server.warm(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs } {
     chat.spent = s.chats[c].spent
     chat.active = s.chats[c].active
     chat.started = s.chats[c].started
-    s.saved[c] = log.len()
+    s.saved[c] = std.num.min(kept, log.len())
     s.chats[c] = chat
     s.logs[c] = log
     s.seem(c)
@@ -316,11 +321,11 @@ pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, st
     let kept = try {
         let db = store_at(home)?
         defer { db.close() }
-        store_write(mut db, s.chats[c], from, fresh)?
+        store_write(mut db, s.chats[c], if s.chats[c].whole { from } else { store_count(mut db, id)?.0 }, fresh)?
         ""
     } catch { SqlError { message, .. } => message }
     if kept.is_empty() {
-        s.saved[c] = s.logs[c].len()
+        if s.chats[c].whole { s.saved[c] = s.logs[c].len() } else { s.logs[c] = [] }
         s.unkept.retain(|u| u != id)
         return
     }
@@ -332,6 +337,13 @@ pub fn Server.persist(mut s: Server, c: u64) needs { std.sys.Env, std.sys.Fs, st
 
 /// Tries again what the store did not take, till one is refused again: each try may wait for the file's lock.
 pub fn Server.keep_again(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    for (key, value, said) in s.owed.clone() {
+        s.keep_state(key, value)
+        let o = s.owed.find_index(|o| o.0 == key) ?? continue
+        if !said { std.sys.Stdio.eprintln("final: could not keep $key in ${store_path(std.sys.Env.var("HOME") ?? "")}") }
+        s.owed[o].2 = true
+        return
+    }
     for id in s.unkept.clone() {
         let c = s.index(id) ?? { s.unkept.retain(|u| u != id); continue }
         s.persist(c)
@@ -381,14 +393,21 @@ pub fn Server.load(mut s: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
 }
 
 /// Keeps `value` under `key` in the store's `state`. Best-effort.
-pub fn Server.keep_state(s: Server, key: str, value: str) needs { std.sys.Env, std.sys.Fs } {
-    let _ = try {
+pub fn Server.keep_state(mut s: Server, key: str, value: str) needs { std.sys.Env, std.sys.Fs } {
+    let code: u32 = try {
         let db = store_at(std.sys.Env.var("HOME") ?? "")?
         defer { db.close() }
         set_state(mut db, key, value)?
-        true
-    } catch { SqlError { .. } => false }
+        0
+    } catch { SqlError { code, .. } => code }
+    let said = s.owed.any(|o| o.0 == key && o.2)
+    s.owed.retain(|o| o.0 != key)
+    // A store this Final does not read (1) never takes it; any other failure may pass.
+    if code > 1 { s.owed.push((key.clone(), value.clone(), said)) }
 }
+
+/// Whether the store has still to take something.
+pub fn Server.owes_store(s: Server) -> bool { !s.unkept.is_empty() || !s.owed.is_empty() }
 
 /// The lines whose first field is a chat's id, which may be a chat not there yet.
 const NAMES_CHAT: [str; 11] = ["compact", "send", "spawn", "bot", "fork", "pick", "account", "archive", "unarchive", "rename", "stop"]

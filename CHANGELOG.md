@@ -12,6 +12,12 @@ The command line
 - `final spawn --on any` lets Final choose where a subagent works: this machine or one you gave the project, whichever is
   free and has the fewest chats at work. It says where and why, starts nothing and never takes a machine that costs money.
 
+Your chats are kept at once
+
+- With many commands at work at the same moment, a message or a reply could wait seconds to be written down, and was lost
+  if the computer went off right then. It is written at once now, and a save takes less time.
+- A list of chats that cannot be read says so, on the phone too, and is never shown as empty.
+
 ## 0.2.1
 
 Updates by themselves

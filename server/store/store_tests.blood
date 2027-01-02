@@ -459,3 +459,95 @@ test "what another program's lock kept out of the store is kept once it lets go"
         }
     }
 }
+
+test "what the server keeps beside its chats is tried again too, the last of it alone" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+            std.sys.Env.Test.set("HOME", h)
+            let _ = many_logs(h)?
+            let s = Server {}
+            s.load()
+            let other = store_at(h)?
+            defer { other.close() }
+            other.exec("BEGIN IMMEDIATE")?
+            s.keep_state("far", "one")
+            s.keep_state("far", "two")
+            assert s.owed == [("far", "two", false)] && s.owes_store()
+            other.exec("ROLLBACK")?
+            s.keep_again()
+            assert !s.owes_store() && state_of(mut other, "far")? == "two"
+        }
+    }
+}
+
+test "a chat the store could not read is not taken for an empty one, and what came to it goes after what it has" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, Vision } {
+            std.sys.Env.Test.set("HOME", h)
+            let _ = many_logs(h)?
+            let s = Server {}
+            s.load()
+            let c = s.index("w-1") ?? { assert false; return }
+            let n = s.turns_of(c).1
+            std.sys.Fs.rename(store_path(h), "$h/away")?
+            s.warm(c)
+            assert n > 0 && !s.chats[c].whole && s.logs[c].is_empty()
+            s.logs[c].push(records("user", ["Said meanwhile"]))
+            std.sys.Fs.rename("$h/away", store_path(h))?
+            s.persist(c)
+            assert !s.owes_store() && s.logs[c].is_empty() && s.turns_of(c).1 == n + 1
+            s.logs[c].push(records("user", ["And this"]))
+            s.warm(c)
+            assert s.chats[c].whole && s.logs[c].len() == n + 2 && s.saved[c] == n + 1
+            s.persist(c)
+            assert s.saved[c] == n + 2 && s.chats[c].items.any(|it| it.text == "Said meanwhile") && s.turns_of(c).0.len() > 2
+        }
+    }
+}
+
+test "a store another program holds whole is waited for as it is opened, and one held longer is said to be" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        let _ = many_logs(h)?
+        let err = ""
+        let sqlite = run_tool("/bin/sh", ["-c", "command -v sqlite3"], "/", mut err) ?? ""
+        if sqlite.trim().is_empty() { return }
+        for (held, read) in [("0.4", true), ("3", false)] {
+            let cmd = std.sys.command("/bin/sh")
+            for a in ["-c", "{ echo 'PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO state VALUES (\"x$held\", 1); SELECT 1;'; sleep $held; } | sqlite3 \"$$1\" >\"$$2\"", "sh", store_path(h), "$h/held$held"] { std.sys.arg(mut cmd, a) }
+            let child = std.sys.spawn_stdin(cmd)?
+            let _ = run_tool("/bin/sh", ["-c", "for i in 1 2 3 4 5 6 7 8 9; do grep -qs 1 \"$$1\" && break; sleep 0.02; done", "sh", "$h/held$held"], "/", mut err)
+            let got = try {
+                let db = Sql.read(store_path(h))?
+                defer { db.close() }
+                store_rows(mut db)?.len() > 0
+            } catch { SqlError { code, .. } => { assert code == 5; false } }
+            child.abort()
+            assert got == read
+        }
+    }
+}
+
+test "a save beside an open store leaves its log beside it, as no save then locks the whole file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = tmp.path()
+        let _ = many_logs(h)?
+        let wal = "${store_path(h)}-wal"
+        { let db = store_at(h)?; defer { db.close() }; set_state(mut db, "k", "1")? }
+        assert !std.sys.Fs.exists(wal)?
+        let held = Sql.read(store_path(h))?
+        defer { held.close() }
+        { let db = store_at(h)?; defer { db.close() }; set_state(mut db, "k", "2")? }
+        assert std.sys.Fs.exists(wal)? && state_of(mut held, "k")? == "2"
+    }
+}

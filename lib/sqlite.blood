@@ -57,29 +57,43 @@ pub linear struct Sql {
     priv db: bsqlite.Database,
 }
 
-/// How long a statement waits for another connection's lock before it fails with code 5.
+/// How long an open or a statement waits for another connection's lock before it fails with code 5.
 priv const SQL_BUSY_MS: i64 = 2000
 
 /// Opens (or creates, its folder too) the database at `path`, in WAL mode, once its whole file
 /// is walked and found sound.
 pub fn Sql.open(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } {
-    let db = try { bsqlite.Database.open_rw(path)? } catch { e => fail sql_error(e) }
-    wal(move db)?
+    wal(sql_opened(path, .Checked)?)?
 }
 
 /// Opens the database at `path` as `open` does, but trusting the file as this program left it:
 /// no walk of the whole file, which costs as it grows. For a file only this program writes,
 /// opened with `open` once first.
 pub fn Sql.open_trusted(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } {
-    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { e => fail sql_error(e) }
-    wal(move db)?
+    wal(sql_opened(path, .Trusted)?)?
 }
 
 /// Opens the database at `path` to read only: it never writes the file, nor takes the write lock.
 pub fn Sql.read(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } {
-    let db = try { bsqlite.Database.open(path)? } catch { e => fail sql_error(e) }
+    let db = sql_opened(path, .Read)?
     db.set_busy_timeout(std.time.millis(SQL_BUSY_MS))
     Sql { db: move db }
+}
+
+@derive(Copy)
+priv enum SqlOpen { Checked, Trusted, Read }
+
+/// The database at `path`, opened `how`, waited for as a statement is: bsqlite's own wait begins once a database is open, and a last
+/// connection that closes holds the whole file while it folds `-wal` in.
+priv fn sql_opened(path: str, how: SqlOpen) -> bsqlite.Database needs { std.sys.Fs } fails { SqlError } {
+    let end = std.perf.now_ns() + SQL_BUSY_MS.to_u64() * 1000000
+    loop {
+        let why = try { return match how { .Checked => bsqlite.Database.open_rw(path)?, .Trusted => bsqlite.Database.open_rw_trusted(path)?, .Read => bsqlite.Database.open(path)? } } catch { e => sql_error(e) }
+        if why.code != 5 || std.perf.now_ns() >= end { fail why }
+        let flag = std.sync.WaitFlag.new()
+        let _ = flag.wait_timeout(2000000)
+        std.sync.WaitFlag.close(move flag)
+    }
 }
 
 priv fn wal(move db: bsqlite.Database) -> Sql needs { std.sys.Fs } fails { SqlError } {
