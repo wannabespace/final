@@ -43,7 +43,6 @@ import com.wannabespace.finalapp.kit.Project
 import com.wannabespace.finalapp.kit.SSHFailure
 import com.wannabespace.finalapp.kit.Script
 import com.wannabespace.finalapp.kit.Share
-import com.wannabespace.finalapp.kit.WORKTREES
 import com.wannabespace.finalapp.kit.accountOf
 import com.wannabespace.finalapp.kit.accountsFor
 import com.wannabespace.finalapp.kit.contextShares
@@ -58,6 +57,7 @@ import com.wannabespace.finalapp.kit.limitLines
 import com.wannabespace.finalapp.kit.limitsOf
 import com.wannabespace.finalapp.kit.modelLabel
 import com.wannabespace.finalapp.kit.scanChanges
+import com.wannabespace.finalapp.kit.scanTrees
 import com.wannabespace.finalapp.kit.share
 import com.wannabespace.finalapp.kit.splitLevel
 import com.wannabespace.finalapp.kit.useAccount
@@ -171,7 +171,7 @@ internal fun PlacePicker(project: Project, id: String, done: () -> Unit) {
     val out = scan
     val branch = scanChanges(out ?: "").branch
     val git = out == null || branch.isNotEmpty()
-    val trees = (out ?: "").split('\n').map { it.split('\t') }.filter { it[0] == "tree" && it.size > 2 && it[1].startsWith(project.path + WORKTREES) }
+    val trees = scanTrees(out ?: "", project.path)
 
     /** Starts it in folder [address] instead, its draft going along. */
     fun go(address: String) {
@@ -188,7 +188,7 @@ internal fun PlacePicker(project: Project, id: String, done: () -> Unit) {
                 if (git) item { Pick("New worktree", "A branch of its own, named from the first message", "plus", "+") }
                 else item { Text("Not a git repository: chats work in the folder itself.", Modifier.padding(12.dp), Ink.muted, style = Face.secondary) }
                 if (trees.isNotEmpty()) item { SectionLabel("Worktrees", Modifier.padding(horizontal = 12.dp), rule = false) }
-                items(trees) { t -> Pick(folderName(t[1]), t[2], "arrow.triangle.branch", t[1]) }
+                items(trees) { t -> Pick(t.name, t.branch, "arrow.triangle.branch", t.path) }
                 if (out == null) item { Busy("Looking…", Modifier.padding(12.dp)) }
             }
             for (k in AppModel.kept) {

@@ -133,7 +133,7 @@ class UsageTests {
         p.outbox = emptyList()
         p.receive("c1\t" + record("user", "go on"))
         p.rejoin()
-        p.receive("c1\tlist\t" + listOf("/w", "t", "opus", "claude-opus-4-5", "", "0", "", "", "1", "1", "", "yes", "yes", "4", "", "Done", "2", "5000", "200000", "2400", "2000", "9000", "0", "0", "0.5", "yes", "", "", "", "", "", "", "", "").joinToString("\t", transform = ::jsonString))
+        p.receive("c1\tlist\t" + listOf("/w", "t", "opus", "claude-opus-4-5", "", "0", "", "", "1", "1", "", "yes", "yes", "4", "", "Done", "2", "5000", "200000", "2400", "2000", "9000", "0", "0", "0.5", "yes", "", "", "", "", "", "", "", "", "").joinToString("\t", transform = ::jsonString))
         expect(names(u).last() == "message_send")
         p.settle()
         val end = properties(u.lines.last())

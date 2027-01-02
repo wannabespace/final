@@ -32,6 +32,15 @@ Your chats are kept at once
   if the computer went off right then. It is written at once now, and a save takes less time.
 - A list of chats that cannot be read says so, on the phone too, and is never shown as empty.
 
+Every worktree
+
+- The list under the branch has every worktree of the repository, wherever it lies and whatever made it, on this Mac and
+  on your other machines, those on no branch too. Two whose folders have one name show as much of the path as tells
+  them apart. On phones as well.
+- A chat in such a worktree is under its project everywhere, also once the worktree is gone: Continue goes on in the
+  project's folder.
+- Archiving a chat takes away only a worktree that Final made.
+
 On iPhone, iPad and Android
 
 - What comes in a chat lifts the rows over it smoothly, where each step and reply threw the chat up in one frame.

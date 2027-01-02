@@ -13,10 +13,12 @@ import Foundation
 }
 
 @Test func worktreesWithWhatIsUncommitted() {
-    let out = "branch\tmain\nhere\t1\t2\t0\ntree\t/p\tmain\t0\t1\t2\t0\ntree\t/p.worktrees/calm\tcalm\t0\t3\t128\t14\ntree\t/p.worktrees/dark\tdark\t1\t0\t0\t0\ntree\t/q.worktrees/x\tx\t0\t1\t1\t1\n"
-    let trees = scanTrees(out, under: "/p")
-    #expect(trees.map(\.path) == ["/p.worktrees/calm", "/p.worktrees/dark"])
-    #expect(trees.map(\.branch) == ["calm", "dark"] && trees.map(\.changes) == ["+128 −14", ""])
+    let out = "branch\tmain\nhere\t1\t2\t0\ntree\t/p\tmain\t0\t1\t2\t0\ntree\t/p.worktrees/calm\tcalm\t0\t3\t128\t14\ntree\t/p.worktrees/dark\tdark\t1\t0\t0\t0\ntree\t/q.worktrees/x\tx\t0\t1\t1\t1\ntree\t/t/ab/p\tleft\t0\t0\t0\t0\nloose\t/t/cd/p\tab12cd3\t1\t2\t0\n"
+    let trees = scanTrees(out, of: "/p")
+    #expect(trees.map(\.path) == ["/p.worktrees/calm", "/p.worktrees/dark", "/q.worktrees/x", "/t/ab/p", "/t/cd/p"])
+    // Wherever they lie, each by a name of its own; on no branch, its commit.
+    #expect(trees.map(\.name) == ["calm", "dark", "x", "ab/p", "cd/p"] && trees.last?.branch == "ab12cd3" && trees.last?.changes == "+2")
+    #expect(trees.prefix(2).map(\.branch) == ["calm", "dark"] && trees.prefix(2).map(\.changes) == ["+128 −14", ""])
 }
 
 @Test func markdownBlocks() {

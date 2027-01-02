@@ -30,6 +30,20 @@ import Testing
     #expect(!manyStarts([a, d]))
 }
 
+@Test func aChatInAWorktreeThatLiesElsewhereIsItsProjects() {
+    var row = Array(repeating: "", count: listFields)
+    row[0] = "/t/ab/r"; row[34] = "/w/r"
+    var c = Chat(id: "c", cwd: ""); c.machine = "ssh://mini"
+    c.apply(record: records("list", row))
+    #expect(c.cwd == "/t/ab/r" && c.home == "/w/r" && c.branch == "ab/r" && c.inWorktree && c.restart().home == "/w/r")
+    #expect(rowPlace(c, Arrangement(), many: false, machine: nil) == "r · ab/r")
+    c.apply(record: records("place", ["/t/try", "/w/r"]))
+    #expect(c.home == "/w/r" && c.branch == "try")
+    c.apply(record: record("place", "/n"))
+    #expect(c.home == "/n" && c.branch.isEmpty && !c.inWorktree)
+    #expect(Brief(["x", "/t/ab/r", "", "working", "1", "/w/r"])?.within("/w/r") == true)
+}
+
 @Test func projectsOfOneFolderNameAreToldApart() {
     let at = { (id: String, cwd: String, machine: String) in var c = Chat(id: id, cwd: cwd); c.machine = machine; return c }
     let a = at("a", "/w/own/final", "1"), b = at("b", "/w/work/final.worktrees/fix", "1"), c = at("c", "/w/site", "1"), d = at("d", "/w/own/final", "2")

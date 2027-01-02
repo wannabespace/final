@@ -177,6 +177,25 @@ fun scanChanges(out: String): Scan = out.split('\n').fold(Scan()) { s, l ->
     if (f[0] == "branch" && f.size > 1) s.copy(branch = f[1]) else if (f[0] == "here" && f.size > 3) s.copy(changes = changesNote(f[1], f[2], f[3])) else s
 }
 
+/** A worktree that Script.scan lists: its folder, its name and its branch (a short commit on none). */
+data class TreeAt(val path: String, val name: String, val branch: String)
+
+/** The worktrees of the repository at [root], from Script.scan's "tree" and "loose" lines. */
+fun scanTrees(out: String, root: String): List<TreeAt> {
+    val lines = out.split('\n').map { it.split('\t') }.filter { (it[0] == "tree" || it[0] == "loose") && it.size > 2 && it[1] != root }
+    return lines.map { f -> TreeAt(f[1], treeName(f[1], root, lines.map { it[1] }), f[2]) }
+}
+
+/** What the worktree at [path] is called in the list of [root]'s (App.tree_name). */
+fun treeName(path: String, root: String, among: List<String>): String {
+    if (path.startsWith(root + WORKTREES)) return path.drop(root.length + WORKTREES.length)
+    fun words(p: String) = p.split('/').filter { it.isNotEmpty() }
+    val own = words(path)
+    var n = 1
+    for (o in among + root) if (o != path) while (n < own.size && own.takeLast(n) == words(o).takeLast(n)) n++
+    return own.takeLast(n).joinToString("/")
+}
+
 /** What a screen reader hears for changesNote's [note] (changes_said): "128 lines added, 14 removed,
  *  uncommitted", "1 file uncommitted". */
 fun changesSaid(note: String): String {

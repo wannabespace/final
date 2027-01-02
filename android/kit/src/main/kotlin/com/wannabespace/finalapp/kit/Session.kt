@@ -191,19 +191,19 @@ internal data class Unsure(val chat: String, val line: String, val setup: List<S
 }
 
 /** A chat of another folder on the machine, as its server tells of it (brief in server/server.blood):
- *  its id, folder, title, state ("working", "unseen", "failed", "idle") and when it was last active
- *  (wall nanoseconds). */
-data class Brief(val id: String, val cwd: String, val title: String, val state: String, val active: Double) {
+ *  its id, folder, title, state ("working", "unseen", "failed", "idle") when it was last active
+ *  (wall nanoseconds) and its project's folder. */
+data class Brief(val id: String, val cwd: String, val title: String, val state: String, val active: Double, val home: String) {
     /** Whether it is in folder [path] or one of its worktrees. */
-    fun within(path: String): Boolean = cwd == path || cwd.startsWith(path + WORKTREES)
+    fun within(path: String): Boolean = cwd == path || home == path
 
     companion object {
-        fun of(p: List<String>): Brief? = if (p.size < 5) null else Brief(p[0], p[1], p[2], p[3], p[4].toDoubleOrNull() ?: 0.0)
+        fun of(p: List<String>): Brief? = if (p.size < 6) null else Brief(p[0], p[1], p[2], p[3], p[4].toDoubleOrNull() ?: 0.0, p[5])
     }
 }
 
 /** The number of the server's lines and records this app speaks (LINES in server/serve.blood). */
-const val SERVER_LINES = 7
+const val SERVER_LINES = 8
 
 /** What to say when [answer], a server's to "build", is one of other lines than this app's, "" when it
  *  is not (other_final): which of the two has to be updated. */
@@ -867,7 +867,8 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
     fun send(id: String, text: String, images: List<String> = emptyList(), cwd: String? = null, pick: String = "") {
         if (text.isEmpty() && images.isEmpty()) return
         val place = cwd ?: chat(id)?.cwd ?: path
-        if (chat(id) == null) chats = chats + Chat(id, place, machine = machine.id)
+        // Its server says its project once it has it; till then it is of the folder it was picked in.
+        if (chat(id) == null) chats = chats + Chat(id, place, repo = if (place == path || place.startsWith(path + WORKTREES)) "" else path, machine = machine.id)
         val i = index(id)
         val c = chats[i]
         if (c.blank) {

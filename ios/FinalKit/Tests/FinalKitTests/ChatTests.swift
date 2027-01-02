@@ -42,7 +42,7 @@ private func claude(_ json: String) -> String { "claude\t" + json }
 }
 
 @Test func briefsReadAsTheServerSendsThem() {
-    let b = Brief(decodeAll(String(records("brief", ["x", "/p2.worktrees/t", "Fix it", "unseen", "9"]).dropFirst(6))))
+    let b = Brief(decodeAll(String(records("brief", ["x", "/p2.worktrees/t", "Fix it", "unseen", "9", "/p2"]).dropFirst(6))))
     #expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9)
     #expect(b?.within("/p2") == true && b?.within("/p") == false)
 }
@@ -489,8 +489,8 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     // A row says it.
     var row = Chat(id: "1", cwd: "/w")
     let parts = ["/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "", "", ""]
-    row.apply(record: records("list", parts + ["17", "", "", ""]))
+    row.apply(record: records("list", parts + ["17", "", "", "", ""]))
     #expect(row.paused == 17)
-    row.apply(record: records("list", parts + ["", "", "", ""]))
+    row.apply(record: records("list", parts + ["", "", "", "", ""]))
     #expect(row.paused == 0)
 }

@@ -7,12 +7,12 @@ pub struct Tree { path: str, branch: str, changes: str = "", merged: bool = fals
 
 /// What a folder's scan said of its git: the repository it is the top of ("" for none), whether
 /// that has a commit, the branch it is on (a short commit when it is on none), what is uncommitted,
-/// its local branches and the worktrees beside it; and when it was read.
+/// its local branches and its other worktrees, wherever they lie; and when it was read.
 @derive(Eq, Show)
 pub struct Git { at: str, repo: str = "", born: bool = false, branch: str = "", changes: str = "", branches: Vec<str> = [], trees: Vec<Tree> = [], seen: i64 = 0 }
 
 /// Takes in what `SCAN_SCRIPT` printed for the folder the window holds: its branch and changes, its
-/// local branches and the worktrees beside it. True when anything moved.
+/// local branches and its other worktrees. True when anything moved.
 pub fn App.take_scan(mut s: App, out: str) -> bool {
     let was = s.git()
     let now = read_scan(out, was)
@@ -73,11 +73,11 @@ pub fn read_scan(out: str, was: Git) -> Git {
         if f[0] == "branch" && f.len() > 1 { branch = f[1].trim() }
         if f[0] == "here" && f.len() > 3 { here = changes_note(f[1], f[2], f[3]) }
         if f[0] == "head" && f.len() > 1 && !f[1].trim().is_empty() { heads.push(f[1].trim()) }
-        if f[0] == "tree" && f.len() > 6 && f[1] != there && belongs(f[1], there) {
+        if f[0] == "tree" && f.len() > 6 && f[1] != there {
             let path = if remote_of(at) is .Some(r) { r.at(f[1]) } else { f[1].clone() }
             trees.push(Tree { path, branch: f[2].clone(), merged: f[3] == "1", changes: changes_note(f[4], f[5], f[6]) })
         }
-        if f[0] == "loose" && f.len() > 5 && f[1] != there && belongs(f[1], there) {
+        if f[0] == "loose" && f.len() > 5 && f[1] != there {
             let path = if remote_of(at) is .Some(r) { r.at(f[1]) } else { f[1].clone() }
             trees.push(Tree { path, branch: f[2].clone(), changes: changes_note(f[3], f[4], f[5]), loose: true })
         }
@@ -148,9 +148,10 @@ pub fn App.place(mut s: App, path: str) {
     s.chats[c].base = ""
     if path.is_empty() {
         s.worktree = false
-        s.chats[c].cwd = s.folder()
+        s.chats[c].put(s.folder(), "")
     } else {
-        s.chats[c].cwd = path.clone()
+        // Its server reads which project it is of once it begins (`project_at`); till then it is of the folder that lists it.
+        s.chats[c].put(path, if belongs(path, start_of(s.folder())) { "" } else { s.folder() })
     }
 }
 
@@ -162,7 +163,7 @@ pub fn App.take_tree(mut s: App, base: str) -> bool {
     let name = s.tree_word()
     if !s.tree_trouble(name).is_empty() { return false }
     s.chats[c].unfail()
-    s.chats[c].cwd = s.folder()
+    s.chats[c].put(s.folder(), "")
     s.chats[c].tree = name
     s.chats[c].base = base.clone()
     s.worktree = true
@@ -240,7 +241,7 @@ pub fn App.base_rows(s: App) -> Vec<str> {
 /// nothing is known of its folder); a worktree nothing is known of is its name.
 pub fn App.line_label_of(s: App, c: Chat) -> str {
     if s.planned_of(c) { return "New worktree: ${c.tree}" }
-    let name = if c.cwd == s.git_home(c.cwd) { "" } else { tree_name(c.cwd) }
+    let name = if c.cwd == s.git_home(c) { "" } else { s.tree_name(c.cwd) }
     if !c.rooted() && !name.is_empty() { return name }
     let on = s.line_at(c.cwd).branch
     if on.is_empty() { name } else { on }
@@ -251,22 +252,22 @@ pub fn App.line_label_of(s: App, c: Chat) -> str {
 @derive(Eq, Show)
 pub struct LineAt { known: bool = false, branch: str = "" }
 
-/// The folder whose scan says what line `cwd` is on: the repository a worktree is of, else `cwd`
-/// itself (the window's own too, where that is a worktree).
-pub fn App.git_home(s: App, cwd: str) -> str { if cwd == s.folder() || cwd == s.cwd { cwd.clone() } else { start_of(cwd) } }
+/// The folder whose scan says what line chat `c` is on: its project's, else its own (the window's too, where that is a
+/// worktree).
+pub fn App.git_home(s: App, c: Chat) -> str { if c.cwd == s.folder() || c.cwd == s.cwd { c.cwd.clone() } else { c.home() } }
 
 /// The line folder `cwd` is on, from the folder the window holds or one read before (`App.others`).
 pub fn App.line_at(s: App, cwd: str) -> LineAt {
-    let home = s.git_home(cwd)
-    if home == s.folder() { return line_in(s.repo, s.branch, s.trees, home, cwd) }
-    for g in s.others { if g.at == home { return line_in(g.repo, g.branch, g.trees, home, cwd) } }
+    if line_in(s.repo, s.branch, s.trees, s.folder(), cwd) is .Some(l) { return l }
+    for g in s.others { if g.at == cwd { return LineAt { known: !g.repo.is_empty(), branch: g.branch.clone() } } }
+    for g in s.others { if line_in(g.repo, g.branch, g.trees, g.at, cwd) is .Some(l) { return l } }
     LineAt {}
 }
 
-priv fn line_in(repo: str, branch: str, trees: Vec<Tree>, home: str, cwd: str) -> LineAt {
-    if cwd == home { return LineAt { known: !repo.is_empty(), branch: branch.clone() } }
-    for t in trees { if t.path == cwd { return LineAt { known: !repo.is_empty(), branch: t.branch.clone() } } }
-    LineAt {}
+priv fn line_in(repo: str, branch: str, trees: Vec<Tree>, home: str, cwd: str) -> Option<LineAt> {
+    if cwd == home { return .Some(LineAt { known: !repo.is_empty(), branch: branch.clone() }) }
+    for t in trees { if t.path == cwd { return .Some(LineAt { known: !repo.is_empty(), branch: t.branch.clone() }) } }
+    .None
 }
 
 /// The branch chat `i`'s worktree is on, "" for the folder itself: what git said of it last, else
@@ -283,7 +284,7 @@ pub fn App.branch_of(s: App, i: u64) -> str {
 /// folder is there and its machine answers, since all the list does then is run git in it.
 pub fn App.picks_line(s: App, c: Chat) -> bool {
     if !c.bot.is_empty() { return false }
-    if !c.rooted() { return s.line_at(s.git_home(c.cwd)).known }
+    if !c.rooted() { return s.line_at(s.git_home(c)).known }
     if s.tidy.gone.contains(c.cwd) || !s.line_at(c.cwd).known { return false }
     let m = machine_of(c.cwd)
     if s.unsaid(m) { true } else if m == machine_of(s.cwd) { s.far.is_empty() } else if s.tie(m) is .Some(t) { t.state() == TieState.Live } else { false }
@@ -310,10 +311,26 @@ pub fn App.planned_of(s: App, c: Chat) -> bool {
     c.cwd == s.folder() && c.unstarted() && !c.busy && c.bot.is_empty() && !c.tree.is_empty() && s.born
 }
 
-/// A worktree's name: its folder's path under `<repo>.worktrees/` ("" for the folder itself).
+/// The name of a worktree that Final made: its folder's path under `<repo>.worktrees/` ("" for another folder).
 pub fn tree_name(path: str) -> str {
     let at = try { path.find(WORKTREES)? } catch { std.NotFound {} => return "" }
     path[at + WORKTREES.len()..path.len()].clone()
+}
+
+/// What each worktree of the folder held is called: one that Final made by `tree_name`, another by its folder, and as
+/// much of the path before it as tells it from the others and from the folder itself (`project_names`).
+pub fn App.tree_names(s: App) -> Vec<str> {
+    let all = [t.path.clone() for t in s.trees]
+    all.push(s.folder())
+    let names = project_names(all)
+    [if belongs(all[i], start_of(s.folder())) { tree_name(all[i]) } else { names[i].clone() } for i in 0..s.trees.len()]
+}
+
+/// What the worktree at `path` is called there.
+pub fn App.tree_name(s: App, path: str) -> str {
+    if s.trees.find_index(|t| t.path == path) is .Some(i) { return s.tree_names()[i].clone() }
+    let made = tree_name(path)
+    if made.is_empty() { folder_name(path) } else { made }
 }
 
 /// A row of the Line list: its name, what picking it does, what is uncommitted there
@@ -367,7 +384,13 @@ pub fn App.all_places(s: App) -> Vec<PlaceRow> {
     if !begun { all.push(PlaceRow { name: if new { "New worktree: ${c.tree}" } else { "New worktree…" }, about: if !s.born { "Needs a first commit" } else if from.is_empty() { "From the last commit" } else { "From ${from}" }, path: "+", picked: new, live: s.born, section: PLACE_NEW }) }
     all.push(PlaceRow { name: "New branch…", about: if !s.born { "Needs a first commit" } else { s.branch_about(if work.branch.is_empty() { "From the last commit" } else { "From ${work.branch}" }) }, path: "", live: s.born && still, section: PLACE_NEW, new_branch: true })
     all.push(PlaceRow { name: if work.branch.is_empty() { "This folder" } else { work.branch.clone() }, about: "", changes: work.changes.clone(), path: "", picked: begun || (here && !new) })
-    if !begun { for t in s.trees { if !t.loose { all.push(PlaceRow { name: tree_name(t.path), about: tree_note(t), changes: t.changes.clone(), path: t.path.clone(), picked: c.cwd == t.path, section: PLACE_TREES }) } } }
+    if !begun {
+        let names = s.tree_names()
+        for i in 0..s.trees.len() {
+            let t = s.trees[i]
+            all.push(PlaceRow { name: names[i].clone(), about: tree_note(t, names[i]), changes: t.changes.clone(), path: t.path.clone(), picked: c.cwd == t.path, section: PLACE_TREES })
+        }
+    }
     // The other branches it can switch to, newest first: not one the folder or a worktree has out
     // (git keeps it there), and none while a chat works where it would switch or a switch runs.
     for b in s.branches {
@@ -421,7 +444,7 @@ pub fn App.folder(s: App) -> str { if s.placed.is_empty() { s.cwd.clone() } else
 pub fn App.placed_for(s: App) -> str {
     let c = s.chats[s.current]
     if !c.bot.is_empty() || c.cwd.is_empty() || c.cwd == s.cwd { return "" }
-    let at = start_of(c.cwd)
+    let at = c.home()
     if at == s.cwd || (!c.rooted() && at == start_of(s.cwd)) { "" } else { at }
 }
 
@@ -449,15 +472,14 @@ pub fn App.knows(s: App, at: str) -> bool { at == s.folder() || s.others.any(|g|
 pub fn App.read_next(s: App) -> Option<str> {
     for g in s.tiles.groups { for id in g.tabs {
         let i = s.chat_ix(id) ?? continue
-        let at = s.git_home(s.chats[i].cwd)
+        let at = s.git_home(s.chats[i])
         if at == s.folder() || !s.chats[i].bot.is_empty() || !s.live_row(i) || at.is_empty() { continue }
         if !s.others.any(|o| o.at == at && s.now - o.seen < AHEAD_AGAIN) { return .Some(at) }
     } }
     if s.others.len() >= AHEAD_MOST { return .None }
-    for cwd in s.homes() {
-        let at = s.git_home(cwd)
+    for at in s.homes() {
         if at.is_empty() || s.knows(at) { continue }
-        return .Some(at)
+        return .Some(at.clone())
     }
     .None
 }
@@ -552,7 +574,7 @@ pub fn App.place_new(mut s: App, path: str) {
     }
     let c = s.current
     let moved = machine_of(path) != machine_of(s.chats[c].cwd)
-    s.chats[c].cwd = path.clone()
+    s.chats[c].put(path, "")
     s.chats[c].tree = ""
     // On another machine it starts on that machine's default, unless the person picked its model.
     if moved && !s.chose.contains(s.chats[c].id) { s.chats[c].pick = s.default_pick(machine_of(path)) }
@@ -573,7 +595,7 @@ pub fn App.start_dir(s: App) -> str {
 pub fn App.replace_new(mut s: App, ix: u64) {
     if s.reaches(s.chats[ix].cwd) { return }
     let at = s.start_dir()
-    s.chats[ix].cwd = at.clone()
+    s.chats[ix].put(at, "")
     s.chats[ix].tree = ""
     s.chats[ix].base = ""
     if !s.chose.contains(s.chats[ix].id) { s.chats[ix].pick = s.default_pick(machine_of(at)) }
@@ -623,14 +645,7 @@ pub fn forget_machine(list: Vec<str>, at: str) -> Vec<str> {
 /// How many recent folders the project list keeps.
 pub const PROJECTS: u64 = 10
 
-/// The folder a chat started in, as the chat list tells starts apart: a worktree's repository's,
-/// else the folder itself (an address on another machine).
-pub fn start_of(cwd: str) -> str {
-    let at = cwd.find(WORKTREES) ?? return cwd.clone()
-    cwd[0..at].clone()
-}
-
-/// Whether the chat list holds chats that started in more than one folder (`start_of`), so each
+/// Whether the chat list holds chats of more than one project (`Chat.home`), so each
 /// row says where its chat is from.
 pub fn App.many_starts(s: App) -> bool {
     if s.list.on { return s.list.many }
@@ -639,7 +654,7 @@ pub fn App.many_starts(s: App) -> bool {
     for i in 0..s.chats.len() {
         if s.chats[i].cwd == seen || !s.kept(i) || !s.plain(i) || s.chats[i].unstarted() { continue }
         seen = s.chats[i].cwd.clone()
-        let at = start_of(seen)
+        let at = s.chats[i].home()
         if first.is_empty() { first = at } else if at != first { return true }
     }
     false
@@ -674,5 +689,5 @@ pub fn project_names(starts: Vec<str>) -> Vec<str> {
 priv fn ends_alike(a: Vec<str>, b: Vec<str>, n: u64) -> bool { b.len() >= n && a[a.len() - n..a.len()].clone() == b[b.len() - n..b.len()].clone() }
 
 /// Where chat `i` is from, as its row names it (its group by project: `project_names`): its project, the folder's
-/// name (a worktree's repository's, `start_of`); a worktree's row adds its branch after it.
-pub fn App.where_from(s: App, i: u64) -> str { folder_name(path_there(start_of(s.chats[i].cwd))) }
+/// name (`Chat.home`); a worktree's row adds its branch after it.
+pub fn App.where_from(s: App, i: u64) -> str { folder_name(path_there(s.chats[i].home())) }

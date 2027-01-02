@@ -73,6 +73,11 @@ class ReadersTests {
         expect(!lasting(trouble("connection refused", "mini")))
     }
 
+    @Test fun worktreesWhereverTheyLie() {
+        val trees = scanTrees("branch\tmain\ntree\t/p\tmain\t0\t1\t2\t0\ntree\t/p.worktrees/calm\tcalm\t0\t3\t128\t14\ntree\t/t/ab/p\tleft\t0\t0\t0\t0\nloose\t/t/cd/p\tab12cd3\t1\t2\t0\n", "/p")
+        expect(trees.map { it.name } == listOf("calm", "ab/p", "cd/p") && trees.map { it.branch } == listOf("calm", "left", "ab12cd3") && trees[1].path == "/t/ab/p")
+    }
+
     @Test fun projectsAndFolders() {
         expect(unreadChats("final: could not read the chats here (database is locked)\n") == "could not read the chats here (database is locked)" && unreadChats("cwd\t/a\n") == null)
         val p = parseProjects("cwd\t/a\n\ncwd\t/b\n\ncwd\t/a.worktrees/x\n")

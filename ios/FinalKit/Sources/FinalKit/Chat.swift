@@ -227,13 +227,15 @@ public func commandLabel(_ command: String) -> String {
     return line
 }
 
-/// What follows a project's folder in the folder holding its worktrees.
+/// What follows a project's folder in the folder holding the worktrees Final makes.
 public let worktrees = ".worktrees/"
 
 /// One chat as the window sees it: the server's log replayed (server/chats/chat.blood's `Chat`, window side).
 public struct Chat: Equatable, Sendable, Identifiable {
     public var id: String
     public var cwd: String
+    /// The main folder of the repository its folder is a worktree of, where the path does not say it (`Chat.repo`).
+    public var repo = ""
     public var items: [Item] = []
     public var name = ""
     public var model = ""
@@ -400,7 +402,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
         next = p[29]
         pausedAs = Int64(p[30]) ?? 0
         kidAsks = askKeys(p[31])
-        nowAs = p[32]; wrote = p[33]
+        nowAs = p[32]; wrote = p[33]; repo = p[34]
         items = []
         queue = []
         whole = false
@@ -410,6 +412,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
     /// this device holds stays, and it is whole only at `shown`, keeping what its row said.
     public func restart() -> Chat {
         var c = Chat(id: id, cwd: cwd)
+        c.repo = repo
         c.machine = machine
         c.since = since
         c.whole = false
@@ -529,12 +532,16 @@ public struct Chat: Equatable, Sendable, Identifiable {
         }
     }
 
-    /// The folder it started in: a worktree's repository (`start_of`), else its own.
-    public var home: String { cwd.range(of: worktrees).map { String(cwd[..<$0.lowerBound]) } ?? cwd }
+    /// The folder of its project: the repository's whose worktree it works in, else its own (`Chat.home`).
+    public var home: String { !repo.isEmpty ? repo : cwd.range(of: worktrees).map { String(cwd[..<$0.lowerBound]) } ?? cwd }
 
 
     /// The worktree branch it runs in, or "" for the folder itself.
     public var branch: String {
+        if !repo.isEmpty {
+            let parts = cwd.split(separator: "/")
+            return parts.suffix(parts.last == repo.split(separator: "/").last ? 2 : 1).joined(separator: "/")
+        }
         guard let r = cwd.range(of: worktrees) else { return "" }
         return String(cwd[r.upperBound...])
     }
@@ -619,7 +626,7 @@ public struct Chat: Equatable, Sendable, Identifiable {
             if next == pick { next = "" }
         case "account": account = first
         case "next": next = first == pick ? "" : first
-        case "place": cwd = first
+        case "place": cwd = first; repo = parts.count > 1 ? parts[1] : ""
         case "archive":
             archived = first != "no"
             if archived { unread = false }

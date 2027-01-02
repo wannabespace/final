@@ -244,7 +244,7 @@ struct PlacePicker: View {
             } footer: { if !git && !loading { Text("Not a git repository: chats work in the folder itself.").font(Face.secondary) } } }
             if !trees.isEmpty && !isBot {
                 Section {
-                    ForEach(trees, id: \.path) { t in pickRow((t.path as NSString).lastPathComponent, detail: t.branch, symbol: "arrow.triangle.branch", value: t.path, changes: t.changes) }
+                    ForEach(trees, id: \.path) { t in pickRow(t.name, detail: t.branch, symbol: "arrow.triangle.branch", value: t.path, changes: t.changes) }
                 } header: { SectionLabel(text: "Worktrees", rule: false) }
             }
             if loading && !isBot { HStack { Spinner(); Text("Looking…").font(Face.secondary).foregroundStyle(Ink.muted) }.listRowBackground(Color.clear) }
@@ -298,7 +298,7 @@ struct PlacePicker: View {
         let out = (try? await project.machine.run(Script.scan, [project.path])) ?? ""
         (branch, changes) = scanChanges(out)
         git = !branch.isEmpty
-        trees = scanTrees(out, under: project.path)
+        trees = scanTrees(out, of: project.path)
         loading = false
     }
 }

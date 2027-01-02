@@ -235,7 +235,9 @@ struct Composer: View {
         if let c = chat, c.isBot { return c.foldersLabel }
         if place == "+" { return "New worktree" }
         if place == project.path { return "Local" }
-        return (place as NSString).lastPathComponent
+        var c = Chat(id: "", cwd: place)
+        c.repo = project.path
+        return c.branch
     }
     private var placeSymbol: String { chat?.isBot ?? false ? "folder" : place == project.path ? "laptopcomputer" : "arrow.triangle.branch" }
 
