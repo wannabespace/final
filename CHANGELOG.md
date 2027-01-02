@@ -135,6 +135,10 @@ Small things
 - A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
 - What moves no longer jumps: a message you send lifts the chat and comes to rest, a working turn grows without a hitch,
   the sidebar's rows close to the end, and a question's page turned back half way goes back from where it is.
+- A command shown while it is written no longer has an "r" where a line ends the Windows way, and an emoji in it is whole.
+- An agent's schedule reads times as cron does: names of months and days (`MON-FRI`), `@daily` and the like, and a day
+  that comes less than once a year. One meaning changes: `0 9 */2 * 1`, a step on the day with a weekday, runs on
+  the days that are both, where it ran on either.
 
 ## 0.2.0 (2026-12-31)
 
