@@ -23,7 +23,7 @@ asked of MarrowKit's `native` in `window/desk.blood`. Windows is to come the sam
 | Dictation, the text in a picture, formulas typeset | left out |
 | PDF, video, sound, 3D, pages and Quick Look in the window | left out: a chip, which opens in the system's app |
 | Terminal, opened in a folder or on a machine | the first terminal found of a list (`machines/machine_list.blood`) |
-| Files dropped on the window, files and pictures copied, a picture pasted | left out, MarrowKit has none of it yet; files pasted come as their paths' text, which is read |
+| Files dropped on the window, files and pictures copied and pasted | `native`, where the window is X11's (GNOME, and any X11 desktop); under Wayland alone (KDE, Sway) nothing comes, but the paths of files as text |
 
 An update is taken by the AppImage alone; a .deb is its system's to replace. It needs `updates.key` in `marrow.json`, which the
 first `marrow release` makes on the owner's machine: without it a package is built and takes no update.
