@@ -103,3 +103,21 @@ import Testing
     let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     #expect(goneOf(out, asked) == [asked[1]] && goneOf("gone\t/elsewhere\n", asked).isEmpty)
 }
+
+/// A folder that is a project there by another name (a link) is opened by that one.
+@Test func aLinkedFolderOpensAsTheProjectThereIs() throws {
+    let h = FileManager.default.temporaryDirectory.appendingPathComponent("final-link-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: h) }
+    let real = h.appendingPathComponent("real").path, link = h.appendingPathComponent("link").path
+    try FileManager.default.createDirectory(atPath: real + "/a", withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", Script.folders, "sh", real, "", "/", link]
+    let o = Pipe()
+    p.standardOutput = o
+    try p.run()
+    p.waitUntilExit()
+    let f = parseFolders(String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    #expect(f?.at == link && f?.folders == ["a"])
+}

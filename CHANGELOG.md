@@ -39,6 +39,8 @@ Every worktree
   them apart. On phones as well.
 - A chat in such a worktree is under its project everywhere, also once the worktree is gone: Continue goes on in the
   project's folder.
+- A project opened through a link and the same folder opened by its own path are one project, by the name you opened it
+  by first, with all its worktrees.
 - Archiving a chat takes away only a worktree that Final made.
 
 On iPhone, iPad and Android

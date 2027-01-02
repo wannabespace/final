@@ -169,6 +169,44 @@ test "export writes back every chat as the log it was, without the two fields Fi
     }
 }
 
+test "a project opened through a link and by its own path is one, by the name the person opened it by, its worktrees and the chats there already too" {
+    if ON_WINDOWS { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer { let _ = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false } }
+        let h = std.sys.Fs.resolve(slashes(tmp.path()))?
+        provide { std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+            std.sys.Env.Test.set("HOME", h)
+            for d in [".final", "real/.git/worktrees/far", "real.worktrees/fix", "far", "else"] { std.sys.Fs.make_dir_all("$h/$d")? }
+            std.sys.Fs.symlink("$h/real", "$h/link")?
+            std.sys.write_text("$h/far/.git", "gitdir: $h/real/.git/worktrees/far\n")?
+            let s = Server {}
+            // Two projects, as it was before: the link's chat and one by the folder's own path.
+            for (id, cwd) in [("1-1", "$h/real"), ("1-2", "$h/else")] { s.record(s.find(id, cwd), record("user", "hi")) }
+            // Opened in the window through the link, even with no chat there yet.
+            std.sys.write_text("$h/.final/projects", "ssh://mini/w\n$h/link\n")?
+            for (id, cwd) in [("2-1", "$h/far"), ("2-2", "$h/real"), ("2-3", "$h/link"), ("2-4", "$h/real.worktrees/fix")] {
+                let c = s.find(id, cwd)
+                assert s.chats[c].home() == "$h/link" && s.chats[c].within("$h/link")
+                assert s.chats[c].cwd == if id == "2-2" { "$h/link" } else { cwd } && s.chats[c].branch().is_empty() == s.chats[c].cwd.ends_with("link")
+                s.record(c, record("user", "hi"))
+            }
+            let t = Server {}
+            t.load()
+            assert [c.home() for c in t.chats] == ["$h/link", "$h/else", "$h/link", "$h/link", "$h/link", "$h/link"]
+            let projects = try {
+                let db = Sql.read(store_path(h))?
+                defer { db.close() }
+                project_lines(mut db)?
+            } catch { SqlError { .. } => { assert false; return } }
+            assert !projects.contains("$h/real") && projects.contains("cwd\t$h/link\n")
+            // Another machine's folder, reached by its own path, is named as the project there is.
+            let at = folders_script(Remote { via: "ssh", host: "box", path: "$h/real" }, false, ["$h/else", "$h/link"])
+            provide { std.sys.Host } { assert sh_run(at, []).contains("final-folder\n$h/link\n") }
+        }
+    }
+}
+
 test "a database that fails its check is put aside, restored from its newest copy, and given back what the Markdown has past it" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

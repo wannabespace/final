@@ -29,7 +29,7 @@ object Script {
     fun output(raw: String): String? = if ("$MARK\n" in raw) raw.substringAfter("$MARK\n") else null
 
     /** The folders in $1 (the home folder when empty): where it is, then one a line. */
-    val folders = $$"""if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$'; exit 0"""
+    val folders = $$"""if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; shift; for k do [ "$k" -ef . ] && cd "$k" && break; done; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$'; exit 0"""
 
     /** The folders the server has chats in, the latest active first, as each log's first line: what
      *  final projects prints (projects_main in cli/commands.blood). */

@@ -126,7 +126,7 @@ public final class Machine: Identifiable {
     /// The folders in `path` there (the home folder for ""), made first with `make`: where that
     /// is, its folders and which of them are repositories, or why it is not there.
     public func folders(_ path: String, make: Bool = false) async throws -> Folders {
-        let out = try await run(Script.folders, [path] + (make ? ["make"] : []))
+        let out = try await run(Script.folders, [path, make ? "make" : ""] + (projects ?? []).map(\.path))
         guard let f = parseFolders(out, path: path, machine: name) else { throw SSHFailure.other(lastLine(out)) }
         return f
     }

@@ -202,7 +202,7 @@ public enum Script {
     /// repository's with a tab and `git` after it; with `$2`, it makes `$1` first (never over
     /// anything there: plain `mkdir`). A folder that is not there says why in one word, one it
     /// could not make in mkdir's (`folders_script`).
-    public static let folders = #"if [ -n "$2" ]; then m=$(mkdir -- "$1" 2>&1) || { printf 'final-unmade %s\n' "$m"; exit 0; }; fi; if [ -n "$1" ]; then cd "$1" 2>/dev/null || { if [ -d "$1" ]; then w=denied; elif [ -e "$1" ]; then w=file; else w=missing; fi; echo "final-nofolder $w"; exit 0; }; else cd || exit 1; fi; printf 'final-folder\n%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$' | while IFS= read -r d; do if [ -e "$d.git" ]; then printf '%s\tgit\n' "$d"; else printf '%s\n' "$d"; fi; done; exit 0"#
+    public static let folders = #"if [ -n "$2" ]; then m=$(mkdir -- "$1" 2>&1) || { printf 'final-unmade %s\n' "$m"; exit 0; }; fi; if [ -n "$1" ]; then cd "$1" 2>/dev/null || { if [ -d "$1" ]; then w=denied; elif [ -e "$1" ]; then w=file; else w=missing; fi; echo "final-nofolder $w"; exit 0; }; else cd || exit 1; fi; shift 2; for k do [ "$k" -ef . ] && cd "$k" && break; done; printf 'final-folder\n%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$' | while IFS= read -r d; do if [ -e "$d.git" ]; then printf '%s\tgit\n' "$d"; else printf '%s\n' "$d"; fi; done; exit 0"#
 
     /// The folders the server has chats in, the latest active first, as each log's first line:
     /// what `final projects` prints (`projects_main` in `cli/commands.blood`).

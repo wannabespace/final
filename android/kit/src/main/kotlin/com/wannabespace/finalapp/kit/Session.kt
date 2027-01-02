@@ -158,7 +158,7 @@ class Machine(remote: Remote, val provider: Provider, title: String = "", privat
 
     /** The folders in [path] there (the home folder for ""): where that is, and its folders. */
     suspend fun folders(path: String): Folders {
-        val out = run(Script.folders, listOf(path))
+        val out = run(Script.folders, listOf(path) + projects.orEmpty().map { it.path })
         return parseFolders(out) ?: throw SSHFailure.Other(lastLine(out))
     }
 

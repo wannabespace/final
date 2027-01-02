@@ -85,6 +85,10 @@ class ReadersTests {
         expect(p[0].chats == 2)
         val f = parseFolders("/home/u\nsrc/\nnotes.txt\napp/\n")
         expect(f?.at == "/home/u" && f?.folders == listOf("src", "app"))
+        // A folder that is a project there by another name (a link) is opened by that one.
+        val h = folder("final-link")
+        sh("mkdir -p \"\$1/real/a\"; ln -s \"\$1/real\" \"\$1/link\"", listOf(h.path))
+        expect(parseFolders(sh(Script.folders, listOf("${h.path}/real", "/", "${h.path}/link"))) == Folders("${h.path}/link", listOf("a")))
         expect(Script.output("motd\nfinal-out\nhello") == "hello")
     }
 
