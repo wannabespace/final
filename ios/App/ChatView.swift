@@ -44,9 +44,10 @@ func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
     var tools: [Item] = []
     let held = show.map { $0.shown < $0.all } ?? false, coming = show.map { $0.fresh < $0.all } ?? false
     func flushRun() { if !run.isEmpty { out.append(.run(run)); run = [] } }
-    func foot() {
+    // The live reply is the last turn's: no foot before it waits on it.
+    func foot(last: Bool = false) {
         // The commits its commands said they made, once the turn has ended (`turn_commits`).
-        if open && !held && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools), coming: coming)) }
+        if open && !(held && last) && (!reply.isEmpty || !worked.isEmpty) { out.append(.footer(turn: turn, reply: reply, worked: worked, commits: worked.isEmpty ? [] : turnCommits(tools), coming: coming && last)) }
         reply = ""; open = false; worked = ""; tools = []
     }
     // A hand-over being written shows only as its row (`Chat.in_carry`).
@@ -96,7 +97,7 @@ func pieces(_ chat: Chat, show: Showing? = nil) -> [Piece] {
         }
     }
     flushRun()
-    if !chat.busy || chat.setsOut { foot() }
+    if !chat.busy || chat.setsOut { foot(last: true) }
     return out
 }
 
@@ -433,7 +434,7 @@ struct ChatView: View {
                     }
                     ForEach(Array(c.unsent.enumerated()), id: \.offset) { k, it in Unsent(project: project, chat: id, k: k, item: it) }
                     // With no link, whether it still works is not known.
-                    if c.busy, !c.setsOut, project.state == .joined { Working(chat: c).geometryGroup().id("working").transition(.opacity) }
+                    if c.busy, !c.setsOut, project.state == .joined { Working(chat: c).geometryGroup().id("working").transition(.asymmetric(insertion: .opacity, removal: .identity)) }
                     if !jobs.isEmpty { JobsCard(jobs: jobs) { stop($0) } }
                     Color.clear.frame(height: 1).id("end")
                 }
