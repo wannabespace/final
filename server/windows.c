@@ -70,6 +70,7 @@ void final_win_close(int32_t s) { closesocket((SOCKET)s); }
 
 // HOME is the person's own folder, with the slashes Final writes every path with. Another that a shell set stands only
 // for a test (FINAL_DEBUG): the agents' CLIs keep their files in the profile's, whatever HOME says.
+// A terminal of Windows has no TERM to say what it can: every one takes what this one does.
 void final_win_home(void) {
     wchar_t w[32768], one[4];
     int test = GetEnvironmentVariableW(L"FINAL_DEBUG", one, 4) == 1 && one[0] == L'1';
@@ -78,6 +79,7 @@ void final_win_home(void) {
     if (n == 0 || n >= 32768) return;
     for (wchar_t *p = w; *p; p++) if (*p == L'\\') *p = L'/';
     SetEnvironmentVariableW(L"HOME", w);
+    if (GetEnvironmentVariableW(L"TERM", one, 4) == 0) SetEnvironmentVariableW(L"TERM", L"xterm-256color");
 }
 
 // When Windows started, unix seconds.

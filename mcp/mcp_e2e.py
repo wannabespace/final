@@ -13,6 +13,7 @@ WEB = HOME + "/web"
 BASE = {k: os.environ[k] for k in ("SYSTEMROOT", "USERPROFILE", "PROGRAMFILES", "TEMP") if os.name == "nt"}
 SECRETS = ["stand-in-value-one", "stand-in-value-two", "stand-in-access-", "stand-in-refresh-"]
 said = []
+sys.stdout.reconfigure(newline="\n")
 
 
 def env(**more):
