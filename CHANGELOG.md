@@ -41,6 +41,7 @@ Every worktree
   project's folder.
 - A project opened through a link and the same folder opened by its own path are one project, by the name you opened it
   by first, with all its worktrees.
+- The worktrees of a bare repository are one project: the worktree on its main branch, else the first.
 - Archiving a chat takes away only a worktree that Final made.
 
 On iPhone, iPad and Android
