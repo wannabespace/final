@@ -186,7 +186,7 @@ fun commandLabel(command: String): String {
     return line
 }
 
-/** What follows a project's folder in the folder holding its worktrees. */
+/** What follows a project's folder in the folder holding the worktrees Final makes. */
 const val WORKTREES = ".worktrees/"
 
 private fun instant(ns: String): Instant? {
@@ -204,6 +204,8 @@ data class Chat(
     var name: String = "",
     var model: String = "",
     var session: String = "",
+    /** The main folder of the repository its folder is a worktree of, where the path does not say it (Chat.repo). */
+    var repo: String = "",
     /** Where Final's own compaction of the chat stands (Chat.carry, server/chats/compaction.blood). */
     var carry: Carry = Carry.None,
     /** How long the running turn worked before Final cut it, in ms (Chat.before_ms). */
@@ -360,7 +362,7 @@ data class Chat(
         next = p[29]
         pausedAs = p[30].toLongOrNull() ?: 0L
         kidAsks = askKeys(p[31])
-        nowAs = p[32]; wrote = p[33]
+        nowAs = p[32]; wrote = p[33]; repo = p[34]
         items = emptyList()
         queue = emptyList()
         whole = false
@@ -368,7 +370,7 @@ data class Chat(
 
     /** The chat begun again for the log its server sends as it opens (Chat.restart): what only this
      *  device holds stays, and it is whole only at "shown", keeping what its row said. */
-    fun restart(): Chat = Chat(id, cwd, machine = machine, since = since, whole = false, size = size, asked = asked, unsent = unsent)
+    fun restart(): Chat = Chat(id, cwd, repo = repo, machine = machine, since = since, whole = false, size = size, asked = asked, unsent = unsent)
 
     /** Puts the earlier turns a page brought (App.prepend) before those it holds; [first] of its
      *  turns are still before them. Those it held keep their ids, so the screen keeps them. */
@@ -400,7 +402,7 @@ data class Chat(
             if (name.isNotEmpty()) return fitTitle(name)
             if (origin.isNotEmpty()) return fitTitle("Fork of $originTitle")
             val first = items.firstOrNull { it.kind == Kind.User } ?: unsent.firstOrNull() ?: return "New chat"
-            val text = first.text.trim()
+            val text = untagged(first.text, first.images.size).trim()
             return if (text.isEmpty()) "Image" else fitTitle(firstClause(text.substringBefore('\n').trim()))
         }
 
@@ -468,11 +470,15 @@ data class Chat(
         Lot.Waits -> if (!busy && hold == null) "Not sent" else if (queue.indexOfFirst { it.lot == Lot.Waits } == k) "Next" else "Then"
     }
 
-    /** The folder it started in: a worktree's repository (start_of), else its own. */
-    val home: String get() = cwd.substringBefore(WORKTREES)
+    /** The folder of its project: the repository's whose worktree it works in, else its own (Chat.home). */
+    val home: String get() = repo.ifEmpty { cwd.substringBefore(WORKTREES) }
 
     /** The worktree branch it runs in, or "" for the folder itself. */
-    val branch: String get() = cwd.substringAfter(WORKTREES, "")
+    val branch: String get() {
+        if (repo.isEmpty()) return cwd.substringAfter(WORKTREES, "")
+        val parts = cwd.split('/').filter { it.isNotEmpty() }
+        return parts.takeLast(if (parts.lastOrNull() == folderName(repo)) 2 else 1).joinToString("/")
+    }
 
     private fun push(item: Item) { items = items + item.copy(id = (items.lastOrNull()?.id ?: -1) + 1) }
 
@@ -571,7 +577,7 @@ data class Chat(
                     meter = Meter(context = if (originKind == "session") meter.context else 0, window = meter.window)
                 }
             }
-            "place" -> cwd = first
+            "place" -> { cwd = first; repo = parts.getOrElse(1) { "" } }
             "archive" -> {
                 archived = first != "no"
                 if (archived) unread = false
@@ -927,8 +933,8 @@ data class Chat(
     /** The last message sent, which Retry sends again, its pictures alone too (App.retry). */
     val lastSent: Item? get() = items.lastOrNull { it.kind == Kind.User }?.takeIf { it.text.isNotBlank() || it.images.isNotEmpty() }
 
-    /** The [k]-th message from the end the person sent (from 1). */
-    fun sentBack(k: Int): String? = items.asReversed().filter { it.kind == Kind.User && it.text.isNotBlank() }.getOrNull(k - 1)?.text
+    /** The [k]-th message from the end the person sent (from 1), without the tags of its pictures, which do not come back with it. */
+    fun sentBack(k: Int): String? = items.asReversed().filter { it.kind == Kind.User }.map { untagged(it.text, it.images.size) }.filter { it.isNotBlank() }.getOrNull(k - 1)
 
     /** The draft that starts a chat where this one left off: it names the Markdown file the server
      *  keeps the chat in, for the model to read what it needs. */

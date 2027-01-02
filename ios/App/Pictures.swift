@@ -172,6 +172,16 @@ extension EnvironmentValues {
     @Entry var pictureBase: (machine: Machine?, cwd: String, of: String)? = nil
 }
 
+extension View {
+    /// A thumbnail's number over its foot, the one its tag in the message has; what it is called says it aloud.
+    func numbered(_ n: Int) -> some View {
+        overlay(alignment: .bottomLeading) {
+            Text("\(n)").font(Face.micro.monospacedDigit()).foregroundStyle(Ink.fg).padding(.horizontal, 5).background(Ink.input).clipShape(Notched()).padding(4)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
 /// One picture, wherever it is: drawn as it fits (fill for a thumbnail), a dither while it comes,
 /// why not when it cannot be; a tap opens the viewer on it among its message's pictures, or offers
 /// what can still be done with it.

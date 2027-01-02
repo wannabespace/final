@@ -102,3 +102,38 @@ fun svgSize(text: String): Pair<Double, Double> {
     val (w, h) = if (box.size == 4) box[2] to box[3] else (Regex("^[0-9.]+(?=(px)?$)").let { r -> r.find(said("width"))?.value?.toDoubleOrNull() to r.find(said("height"))?.value?.toDoubleOrNull() }).let { (it.first ?: 1.0) to (it.second ?: 1.0) }
     return if (w > 0 && h > 0) w to h else 1.0 to 1.0
 }
+
+/** [text] with the tag of its k-th picture, `[Image k]`, numbered [to]`[k - 1]`, or taken out where that is 0, a space
+ *  after it too where one is before (retold in server/chats/images.blood). One past [to] is only words. */
+fun retold(text: String, to: List<Int>): String {
+    val parts = text.split("[Image ")
+    val out = StringBuilder(parts[0])
+    for (p in parts.drop(1)) {
+        val k = p.substringBefore(']', "").toIntOrNull() ?: 0
+        if (k !in 1..to.size) { out.append("[Image ").append(p); continue }
+        val rest = p.substringAfter(']')
+        val gone = to[k - 1] == 0
+        if (!gone) out.append("[Image ${to[k - 1]}]")
+        out.append(if (gone && (out.isEmpty() || out.last() in " \n")) rest.removePrefix(" ") else rest)
+    }
+    return out.toString()
+}
+
+/** [text] without the tags of the [n] pictures sent with it, for where they do not go along. */
+fun untagged(text: String, n: Int): String = retold(text, List(n) { 0 })
+
+/** The draft with the pictures at [paths], and their tags to put between [before] and [after], each a word of its own. */
+fun Kept.Draft.attach(paths: List<String>, before: String, after: String): Pair<Kept.Draft, String> {
+    val tags = paths.indices.joinToString(" ") { "[Image ${images.size + it + 1}]" }
+    return copy(images = images + paths) to (if (before.isEmpty() || before.last().isWhitespace()) "" else " ") + tags + (if (after.firstOrNull()?.isWhitespace() == true) "" else " ")
+}
+
+/** The draft without picture [k] and its tag, the later ones numbered down. */
+fun Kept.Draft.detach(k: Int): Kept.Draft =
+    copy(text = retold(text, images.indices.map { if (it < k) it + 1 else if (it == k) 0 else it }), images = images.filterIndexed { i, _ -> i != k })
+
+/** The draft once message [q] is taken back into it, ahead of what is there, each tag numbered as its picture is now. */
+fun Kept.Draft.behind(q: Item): Kept.Draft {
+    val mine = retold(text, images.indices.map { q.images.size + it + 1 })
+    return copy(text = if (mine.isEmpty()) q.text else q.text + "\n\n" + mine, images = q.images + images)
+}

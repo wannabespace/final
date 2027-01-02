@@ -46,7 +46,7 @@ class ChatTests {
     }
 
     @Test fun briefsReadAsTheServerSendsThem() {
-        val b = Brief.of(decodeAll(records("brief", listOf("x", "/p2.worktrees/t", "Fix it", "unseen", "9")).drop(6)))
+        val b = Brief.of(decodeAll(records("brief", listOf("x", "/p2.worktrees/t", "Fix it", "unseen", "9", "/p2")).drop(6)))
         expect(b?.id == "x" && b?.state == "unseen" && b?.active == 9.0)
         expect(b?.within("/p2") == true && b?.within("/p") == false)
     }
@@ -441,9 +441,9 @@ class ChatTests {
         // A row says it.
         val parts = listOf("/w", "", "", "", "", "0", "", "", "0", "0", "", "", "yes", "2", "stopped", "Stopped", "1", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "", "", "")
         val row = Chat("1", "/w")
-        row.applyRecord(records("list", parts + "17" + "" + "" + ""))
+        row.applyRecord(records("list", parts + "17" + "" + "" + "" + ""))
         expect(row.paused == 17L)
-        row.applyRecord(records("list", parts + "" + "" + "" + ""))
+        row.applyRecord(records("list", parts + "" + "" + "" + "" + ""))
         expect(row.paused == 0L)
     }
 }

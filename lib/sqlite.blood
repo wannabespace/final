@@ -1,52 +1,23 @@
 namespace final
 
-// SQLite files for Blood code, on Blood's own SQLite (`bsqlite`, which reads and writes SQLite 3's
-// file format: the real `sqlite3` opens the same file). It knows nothing of the app that uses it.
-// What it adds to bsqlite is only this: a file opened in WAL mode with a busy wait, typed values
-// and rows, failures as SQLite's result codes, and files opened trusted or only to read.
-//
-//     let db = Sql.open("/path/app.db")?
-//     db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
-//     db.transaction({ mut t => let _ = t.run("INSERT INTO notes (body) VALUES (?)", [SqlVal.Text("hi")])? })?
-//     let bodies = db.each("SELECT body FROM notes WHERE id > ?", [SqlVal.Int(0)], { r => r.text(0) })?
-//     db.close()
-//
-// Statements are SQL text with `?` placeholders, bound in order: no value is ever put in the text.
-
-/// A value bound to a statement or read from a row.
-@derive(std.Eq, std.Show)
-pub enum SqlVal { Null, Int(i64), Real(f64), Text(str), Blob(Vec<u8>) }
-
-/// The integer the value holds, 0 for any other kind.
-pub fn SqlVal.int(v: SqlVal) -> i64 {
-    match v { .Int(n) => n, _ => 0 }
-}
-
-/// The text the value holds, "" for any other kind.
-pub fn SqlVal.text(v: SqlVal) -> str {
-    match v { .Text(t) => t.clone(), _ => "" }
-}
+// SQLite files on Blood's own SQLite (`bsqlite`): what is added is a file opened in WAL mode with a busy
+// wait, rows read by column, and failures as SQLite's result codes. Values are bsqlite's, bound in order
+// to the `?`s of a statement: no value is ever put in the text.
+// Not `sql.sqlite`: it has no way to open a file only to read it (it makes one that is not there), turns a
+// rollback journal into WAL by itself, which Windows cannot share, and says `Internal` for a damaged file
+// and for a full disk alike, where a store is put aside for the first and never for the second.
 
 /// One row read: its columns in the statement's order.
-@derive(std.Eq, std.Show)
-pub struct SqlRow {
-    pub cells: Vec<SqlVal>,
-}
-
-/// Column `i`, NULL when the row has fewer.
-pub fn SqlRow.cell(r: SqlRow, i: u64) -> SqlVal {
-    if i < r.cells.len() { r.cells[i].clone() } else { SqlVal.Null }
-}
+pub struct SqlRow { pub cells: Vec<bsqlite.OwnedVal> }
 
 /// Column `i` as an integer (0 when it is not one).
-pub fn SqlRow.int(r: SqlRow, i: u64) -> i64 { r.cell(i).int() }
+pub fn SqlRow.int(r: SqlRow, i: u64) -> i64 { if i < r.cells.len() { r.cells[i].as_i64() ?? 0 } else { 0 } }
 
 /// Column `i` as text ("" when it is not text).
-pub fn SqlRow.text(r: SqlRow, i: u64) -> str { r.cell(i).text() }
+pub fn SqlRow.text(r: SqlRow, i: u64) -> str { if i < r.cells.len() { r.cells[i].as_str() ?? "" } else { "" } }
 
-/// Why a call failed: SQLite's primary result code (1 error, 5 busy, 10 I/O, 11 corrupt,
+/// Why a call failed: SQLite's primary result code (1 error, 5 busy, 10 I/O, 11 corrupt, 13 full,
 /// 19 constraint, 26 not a database) and what it means.
-@derive(std.Eq, std.Show)
 pub struct SqlError {
     pub code: u32,
     pub message: str,
@@ -74,21 +45,21 @@ pub fn Sql.open_trusted(path: str) -> Sql needs { std.sys.Fs } fails { SqlError 
 }
 
 /// Opens the database at `path` to read only: it never writes the file, nor takes the write lock.
-pub fn Sql.read(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } {
-    let db = sql_opened(path, .Read)?
-    db.set_busy_timeout(std.time.millis(SQL_BUSY_MS))
-    Sql { db: move db }
-}
+pub fn Sql.read(path: str) -> Sql needs { std.sys.Fs } fails { SqlError } { sql_opened(path, .Read)? }
 
 @derive(Copy)
 priv enum SqlOpen { Checked, Trusted, Read }
 
 /// The database at `path`, opened `how`, waited for as a statement is: bsqlite's own wait begins once a database is open, and a last
 /// connection that closes holds the whole file while it folds `-wal` in.
-priv fn sql_opened(path: str, how: SqlOpen) -> bsqlite.Database needs { std.sys.Fs } fails { SqlError } {
+priv fn sql_opened(path: str, how: SqlOpen) -> Sql needs { std.sys.Fs } fails { SqlError } {
     let end = std.perf.now_ns() + SQL_BUSY_MS.to_u64() * 1000000
     loop {
-        let why = try { return match how { .Checked => bsqlite.Database.open_rw(path)?, .Trusted => bsqlite.Database.open_rw_trusted(path)?, .Read => bsqlite.Database.open(path)? } } catch { e => sql_error(e) }
+        let why = try {
+            let db = match how { .Checked => bsqlite.Database.open_rw(path)?, .Trusted => bsqlite.Database.open_rw_trusted(path)?, .Read => bsqlite.Database.open(path)? }
+            db.set_busy_timeout(std.time.millis(SQL_BUSY_MS))
+            return Sql { db: move db }
+        } catch { e => sql_error(e) }
         if why.code != 5 || std.perf.now_ns() >= end { fail why }
         let flag = std.sync.WaitFlag.new()
         let _ = flag.wait_timeout(2000000)
@@ -96,13 +67,11 @@ priv fn sql_opened(path: str, how: SqlOpen) -> bsqlite.Database needs { std.sys.
     }
 }
 
-priv fn wal(move db: bsqlite.Database) -> Sql needs { std.sys.Fs } fails { SqlError } {
-    db.set_busy_timeout(std.time.millis(SQL_BUSY_MS))
-    let s = Sql { db: move db }
+priv fn wal(move s: Sql) -> Sql needs { std.sys.Fs } fails { SqlError } {
     // bsqlite shares no write-ahead log between programs on Windows: its rollback journal is kept there.
     if std.os.target() is .Windows { return s }
     let mode = try { s.rows("PRAGMA journal_mode=WAL", [])? } catch { e => { s.close(); fail e } }
-    if mode.is_empty() || (mode[0].text(0) != "wal" && mode[0].text(0) != "WAL") {
+    if mode.is_empty() || mode[0].text(0) != "wal" {
         s.close()
         fail SqlError { code: 1, message: "the file could not be put in WAL mode" }
     }
@@ -121,25 +90,23 @@ pub fn Sql.exec(mut s: Sql, script: str) needs { std.sys.Fs } fails { SqlError }
 }
 
 /// Runs statement `sql` with `binds` for its `?`s; returns how many rows it changed.
-pub fn Sql.run(mut s: Sql, sql: str, binds: [SqlVal]) -> i64 needs { std.sys.Fs } fails { SqlError } {
-    let params = [owned(b) for b in binds]
-    try { s.db.exec_params(sql, params.view_of())? } catch { e => fail sql_error(e) }
+pub fn Sql.run(mut s: Sql, sql: str, binds: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { SqlError } {
+    try { s.db.exec_params(sql, binds)? } catch { e => fail sql_error(e) }
 }
 
 /// Every row query `sql` gives with `binds` for its `?`s.
-pub fn Sql.rows(mut s: Sql, sql: str, binds: [SqlVal]) -> Vec<SqlRow> needs { std.sys.Fs } fails { SqlError } {
-    let params = [owned(b) for b in binds]
-    let set = try { s.db.query_params(sql, params.view_of())? } catch { e => fail sql_error(e) }
-    [SqlRow { cells: [value(v) for v in r.vals] } for r in set.rows]
+pub fn Sql.rows(mut s: Sql, sql: str, binds: [bsqlite.OwnedVal]) -> Vec<SqlRow> needs { std.sys.Fs } fails { SqlError } {
+    let set = try { s.db.query_params(sql, binds)? } catch { e => fail sql_error(e) }
+    [SqlRow { cells: r.vals } for r in move set.rows]
 }
 
 /// Every row query `sql` gives, each decoded by `decode` (into a struct, say).
-pub fn Sql.each<T>(mut s: Sql, sql: str, binds: [SqlVal], decode: |SqlRow| -> T) -> Vec<T> needs { std.sys.Fs } fails { SqlError } {
+pub fn Sql.each<T>(mut s: Sql, sql: str, binds: [bsqlite.OwnedVal], decode: |SqlRow| -> T) -> Vec<T> needs { std.sys.Fs } fails { SqlError } {
     [decode(r) for r in s.rows(sql, binds)?]
 }
 
 /// The first row query `sql` gives, if any.
-pub fn Sql.first(mut s: Sql, sql: str, binds: [SqlVal]) -> Option<SqlRow> needs { std.sys.Fs } fails { SqlError } {
+pub fn Sql.first(mut s: Sql, sql: str, binds: [bsqlite.OwnedVal]) -> Option<SqlRow> needs { std.sys.Fs } fails { SqlError } {
     s.rows(sql, binds)?.get_cloned(0)
 }
 
@@ -147,11 +114,9 @@ pub fn Sql.first(mut s: Sql, sql: str, binds: [SqlVal]) -> Option<SqlRow> needs 
 /// returns, rolled back when it fails, so the file keeps all of it or none.
 pub fn Sql.transaction<T>(mut s: Sql, body: |mut Sql| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { SqlError, E } {
     s.exec("BEGIN IMMEDIATE")?
-    let done = false
-    defer { if !done && s.db.is_in_transaction() { let _ = rollback(mut s.db) } }
+    defer { if s.db.is_in_transaction() { let _ = try s.db.exec("ROLLBACK") } }
     let value = body(mut s)?
     s.exec("COMMIT")?
-    done = true
     value
 }
 
@@ -166,50 +131,11 @@ pub fn Sql.integrity(mut s: Sql) -> Vec<str> needs { std.sys.Fs } fails { SqlErr
     if found.len() == 1 && found[0] == "ok" { [] } else { found }
 }
 
-/// Ends the transaction `db` is in without keeping it; what failed, if it could not.
-priv fn rollback(mut db: bsqlite.Database) -> Option<SqlError> needs { std.sys.Fs } {
-    try { let _ = db.exec("ROLLBACK")?; .None } catch { e => .Some(sql_error(e)) }
-}
-
-priv fn owned(v: SqlVal) -> bsqlite.OwnedVal {
-    match v {
-        .Null => bsqlite.OwnedVal.Null,
-        .Int(n) => bsqlite.OwnedVal.Int(n),
-        .Real(x) => bsqlite.OwnedVal.Real(x),
-        .Text(t) => bsqlite.OwnedVal.text(t),
-        .Blob(b) => bsqlite.OwnedVal.blob(b.view_of()),
-    }
-}
-
-priv fn value(v: bsqlite.OwnedVal) -> SqlVal {
-    match v {
-        .Null => SqlVal.Null,
-        .Int(n) => SqlVal.Int(n),
-        .Real(x) => SqlVal.Real(x),
-        .Text(_) => SqlVal.Text(v.as_str() ?? ""),
-        .Blob(b) => SqlVal.Blob(b.clone()),
-    }
-}
-
 /// SQLite's primary result code for each of bsqlite's failures.
 priv fn sql_error(e: bsqlite.Error) -> SqlError {
-    let (code, message): (u32, str) = match e {
-        .Busy => (5, "database is locked"),
-        .Io | .BrokenPipe => (10, "disk I/O error"),
-        .Corrupt | .Truncated => (11, "database disk image is malformed"),
-        .NotFound => (1, "no such table, column or object"),
-        .Full => (13, "database or disk is full"),
-        .ResourceLimit => (18, "string or blob too big"),
-        .Constraint => (19, "constraint failed"),
-        .Mismatch => (20, "datatype mismatch"),
-        .Usage => (21, "bad parameter or other API misuse"),
-        .InvalidHeader => (26, "file is not a database"),
-        .Sql { at } => (1, "SQL error near byte ${at}"),
-        .Unsupported => (1, "not supported by bsqlite"),
-        .Ambiguous => (1, "ambiguous column name"),
-        .IntegerOverflow => (1, "integer overflow"),
-        .Transaction => (1, "cannot start or end a transaction here"),
-        .UnseededRandom => (1, "random() without a seed"),
+    let code: u32 = match e {
+        .Busy => 5, .Io | .BrokenPipe => 10, .Corrupt | .Truncated => 11, .Full => 13, .ResourceLimit => 18,
+        .Constraint => 19, .Mismatch => 20, .Usage => 21, .InvalidHeader => 26, _ => 1,
     }
-    SqlError { code, message }
+    SqlError { code, message: bsqlite.error_text(e) }
 }

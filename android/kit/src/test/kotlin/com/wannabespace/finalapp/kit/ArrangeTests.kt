@@ -72,6 +72,20 @@ class ArrangeTests {
         expect(sortedChats(listOf(t1, t2), Arrangement(), now = now).map { it.id } == listOf("t2", "t1"))
     }
 
+    @Test fun aChatInAWorktreeThatLiesElsewhereIsItsProjects() {
+        val row = MutableList(LIST_FIELDS) { "" }
+        row[0] = "/t/ab/r"; row[34] = "/w/r"
+        val c = Chat("c", ""); c.machine = "ssh://mini"
+        c.applyRecord(records("list", row))
+        expect(c.cwd == "/t/ab/r" && c.home == "/w/r" && c.branch == "ab/r" && c.inWorktree && c.restart().home == "/w/r")
+        expect(rowPlace(c, Arrangement(), many = false, machine = null) == "ab/r")
+        c.applyRecord(records("place", listOf("/t/try", "/w/r")))
+        expect(c.home == "/w/r" && c.branch == "try")
+        c.applyRecord(record("place", "/n"))
+        expect(c.home == "/n" && c.branch.isEmpty() && !c.inWorktree)
+        expect(Brief.of(listOf("x", "/t/ab/r", "", "working", "1", "/w/r"))?.within("/w/r") == true)
+    }
+
     // sidebar/chat_row.blood's `row_meta`: a chat whose worktree is gone says Removed where its place goes.
     @Test fun aRowWhoseWorktreeIsGoneSaysRemoved() {
         var c = Chat("a", "/r.worktrees/fix")

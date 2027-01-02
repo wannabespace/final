@@ -132,9 +132,10 @@ struct EverywhereView: View {
             Button("Cancel", role: .cancel) { renaming = nil }
         }
         .overlay {
-            if lines.isEmpty && troubled.isEmpty && find.isEmpty && rows(archived: true).isEmpty {
+            let archived = rows(archived: true)
+            if lines.isEmpty && troubled.isEmpty && archived.isEmpty {
                 Text("No chats on your machines yet").font(Face.line).foregroundStyle(Ink.muted)
-            }
+            } else if !find.isEmpty && groups.isEmpty && !archived.contains(where: { $0.project.matches($0.chat, find) }) && !model.everywhere.values.contains(where: { $0.looking(find) }) { NoneFound(find: find) }
         }
     }
 

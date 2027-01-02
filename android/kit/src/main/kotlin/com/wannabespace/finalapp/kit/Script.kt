@@ -29,7 +29,7 @@ object Script {
     fun output(raw: String): String? = if ("$MARK\n" in raw) raw.substringAfter("$MARK\n") else null
 
     /** The folders in $1 (the home folder when empty): where it is, then one a line. */
-    val folders = $$"""if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$'; exit 0"""
+    val folders = $$"""if [ -n "$1" ]; then cd "$1" || exit 1; else cd || exit 1; fi; shift; for k do [ "$k" -ef . ] && cd "$k" && break; done; printf '%s\n' "$PWD"; ls -1pL 2>/dev/null | grep '/$'; exit 0"""
 
     /** The folders the server has chats in, the latest active first, as each log's first line: what
      *  final projects prints (projects_main in cli/commands.blood). */
@@ -50,9 +50,11 @@ object Script {
         [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] && printf 'top\n'
         git rev-parse --verify -q HEAD >/dev/null && printf 'born\n'
         git for-each-ref --sort=-committerdate --format='head%09%(refname:short)' refs/heads
-        git worktree list --porcelain | while IFS= read -r l; do
+        git worktree list --porcelain | sed '1,/^$/d' | while IFS= read -r l; do
         case "$l" in
-        'worktree '*) p=${l#worktree } ;;
+        'worktree '*) p=${l#worktree }; if [ ! -e "$p/.git" ] || [ "$p" -ef . ]; then while IFS= read -r l && [ -n "$l" ]; do :; done; fi ;;
+        'HEAD '*) h=${l#HEAD } ;;
+        detached) printf 'loose\t%s\t%.7s\t%s\n' "$p" "$h" "$(note "$p")" ;;
         'branch refs/heads/'*) b=${l#branch refs/heads/}; m=0; log=$(git reflog show --format=%H "refs/heads/$b"); [ "$(git rev-list --count "HEAD..refs/heads/$b")" = 0 ] && [ "$(printf '%s\n' "$log" | wc -l)" -gt 1 ] && [ "$(printf '%s\n' "$log" | head -1)" != "$(printf '%s\n' "$log" | tail -1)" ] && m=1; printf 'tree\t%s\t%s\t%s\t%s\n' "$p" "$b" "$m" "$(note "$p")" ;;
         esac
         done
@@ -61,7 +63,7 @@ object Script {
     /** Makes a worktree in folder $2 of $1 on a new branch $3 from $4 (TREE_SCRIPT). */
     val tree = $$"""
         exec </dev/null 2>&1
-        git -C "$1" worktree add -b "$3" "$2" ${4:+"$4"} && printf 'final-made\t%s\n' "$2"
+        git -C "$1" worktree add -b "$3" "$2" ${4:+"$4"} && : > "$(git -C "$2" rev-parse --absolute-git-dir)/final" && printf 'final-made\t%s\n' "$2"
     """.trimIndent()
 
     /** What chat $1's commands left running: its process groups, a mark, then ps. */

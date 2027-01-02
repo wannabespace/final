@@ -4,7 +4,7 @@ import Foundation
 
 /// A `list` line as server/chats/records.blood's `list_line` writes it: the row of a chat whose last turn
 /// failed, unseen, with its meter.
-private let row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\""
+private let row = "w-3\tlist\t\"/w\"\t\"Fix the login\"\t\"claude-opus-4-5\"\t\"claude-opus-4-5-20251101\"\t\"\"\t\"0\"\t\"\"\t\"\"\t\"1700000000000000000\"\t\"1690000000000000000\"\t\"\"\t\"yes\"\t\"yes\"\t\"7\"\t\"error\"\t\"Failed: boom\"\t\"2\"\t\"5000\"\t\"200000\"\t\"1200\"\t\"800\"\t\"9000\"\t\"4000\"\t\"3\"\t\"0.41\"\t\"yes\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\"\t\"\""
 
 @MainActor private func project() -> Project { Project(machine: Machine(remote: Remote(address: "ssh://u@h")!, provider: .ssh), path: "/w") }
 
@@ -89,6 +89,9 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     let p = project()
     p.receive(row)
     #expect(!p.matches(p.chats[0], "token"))
+    #expect(p.looking("token"))
+    p.ready = true
+    #expect(p.looking("token"))
     p.search("token")
     p.search("token")
     #expect(p.outbox.filter { $0 == record("find", "token") + "\n" }.count == 1)
@@ -96,6 +99,11 @@ private func claude(_ json: String) -> String { "claude\t" + json }
     p.receive(records("found", ["token", "w-3"]))
     #expect(p.foundIn(p.chats[0], "token") == "…the Token expired" && p.foundIn(p.chats[0], "login").isEmpty && p.foundIn(p.chats[0], "toke").isEmpty)
     #expect(p.matches(p.chats[0], "token") && p.matches(p.chats[0], "LOGIN"))
+    #expect(!p.looking(" token") && p.looking("pelican"))
+    p.receive(records("found", ["pelican"]))
+    #expect(!p.looking("pelican") && p.looking("heron"))
+    p.state = .failed("No answer", lasting: false)
+    #expect(!p.looking("heron"))
     var c = Chat(id: "h", cwd: "/w")
     c.apply(record: records("user", ["About the Token"]))
     #expect(p.matches(c, "token") && !p.matches(c, "nothing"))

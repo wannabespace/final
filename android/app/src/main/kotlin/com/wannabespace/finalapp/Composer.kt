@@ -73,8 +73,11 @@ import com.wannabespace.finalapp.kit.Script
 import com.wannabespace.finalapp.kit.SlashAt
 import com.wannabespace.finalapp.kit.SlashRow
 import com.wannabespace.finalapp.kit.Yours
+import com.wannabespace.finalapp.kit.attach
+import com.wannabespace.finalapp.kit.behind
 import com.wannabespace.finalapp.kit.changesSaid
 import com.wannabespace.finalapp.kit.count
+import com.wannabespace.finalapp.kit.detach
 import com.wannabespace.finalapp.kit.folderName
 import com.wannabespace.finalapp.kit.foldersLabel
 import com.wannabespace.finalapp.kit.isBot
@@ -148,7 +151,16 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
     }
 
     fun take(uris: List<Uri>) {
-        scope.launch { for (u in uris) Pictures.keep(context, u)?.let { keep(draft.copy(images = draft.images + it)) } }
+        scope.launch {
+            val paths = uris.mapNotNull { Pictures.keep(context, it) }
+            if (paths.isEmpty()) return@launch
+            // Their tags go in at the caret.
+            val before = field.text.take(field.selection.min)
+            val after = field.text.drop(field.selection.max)
+            val (d, tags) = draft.attach(paths, before, after)
+            field = TextFieldValue(before + tags + after, TextRange(before.length + tags.length))
+            keep(d.copy(text = field.text))
+        }
     }
     val library = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { take(it) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> shot?.let { if (ok) take(listOf(Uri.parse(it))) } }
@@ -245,7 +257,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
         project.gaveBack = { of, q ->
             val at = project.address + "#" + of
             val d = if (of == id) draft.copy(text = field.text) else Kept.draft(at)
-            val whole = d.copy(text = if (d.text.isEmpty()) q.text else q.text + "\n\n" + d.text, images = q.images + d.images)
+            val whole = d.behind(q)
             if (of == id) {
                 keep(whole)
                 field = TextFieldValue(whole.text, TextRange(whole.text.length))
@@ -265,10 +277,15 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
         } }
         Column(Modifier.fillMaxWidth().background(Ink.input, Notched(2.dp)).border(1.dp, Ink.hairlineHover, Notched(2.dp))) {
             Room { if (draft.images.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) {
-                val refs = draft.images.map { PictureRef(null, it) }
-                for (r in refs) Box {
+                val refs = draft.images.mapIndexed { k, p -> PictureRef(null, p, "Image ${k + 1}") }
+                for ((k, r) in refs.withIndex()) Box {
                     Picture(r, refs, Modifier.size(64.dp), fill = true)
-                    Box(Modifier.align(Alignment.TopEnd).background(Ink.input, Notched())) { IconButton("xmark", "Remove image", Ink.fg, Tall.mini, 1f) { keep(draft.copy(images = draft.images - r.path)) } }
+                    Number(k + 1)
+                    Box(Modifier.align(Alignment.TopEnd).background(Ink.input, Notched())) { IconButton("xmark", "Remove image ${k + 1}", Ink.fg, Tall.mini, 1f) {
+                        val less = draft.detach(k)
+                        field = TextFieldValue(less.text, TextRange(minOf(field.selection.max, less.text.length)))
+                        keep(less)
+                    } }
                 }
             } }
             BasicTextField(
@@ -296,7 +313,7 @@ internal fun Composer(project: Project, id: String, open: (Opened) -> Unit, cent
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Chip(Agent.of(pick).symbol, project.label(pick), "Model, ${project.label(pick)}", Modifier.weight(1f, fill = false)) { open(Opened.Models) }
                     if (blank) {
-                        val named = if (chat != null && chat.isBot) chat.foldersLabel else if (place == "+") "New worktree" else if (place == project.path) "Local" else folderName(place)
+                        val named = if (chat != null && chat.isBot) chat.foldersLabel else if (place == "+") "New worktree" else if (place == project.path) "Local" else Chat("", place, repo = project.path).branch
                         val mark = if (chat != null && chat.isBot) "folder" else if (place == project.path) "laptopcomputer" else "arrow.triangle.branch"
                         Chip(mark, named, "Place, $named", Modifier.weight(1f, fill = false)) { open(Opened.Place) }
                     }

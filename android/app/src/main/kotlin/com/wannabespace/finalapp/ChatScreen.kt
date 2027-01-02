@@ -122,6 +122,7 @@ import com.wannabespace.finalapp.kit.stuck
 import com.wannabespace.finalapp.kit.takes
 import com.wannabespace.finalapp.kit.turnCommits
 import com.wannabespace.finalapp.kit.unsend
+import com.wannabespace.finalapp.kit.untagged
 import com.wannabespace.finalapp.kit.waysOn
 import com.wannabespace.finalapp.kit.wholeBlocks
 import java.io.File
@@ -548,12 +549,12 @@ private fun UserBubble(item: Item, project: Project, at: Machine?, says: Says) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(start = 40.dp, top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.End) {
         if (item.images.isNotEmpty()) {
-            val refs = item.images.map { PictureRef(at, it) }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { for (r in refs) Picture(r, refs, Modifier.size(88.dp), fill = true) }
+            val refs = item.images.mapIndexed { k, p -> PictureRef(at, p, "Image ${k + 1}") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { for ((k, r) in refs.withIndex()) Box { Picture(r, refs, Modifier.size(88.dp), fill = true); Number(k + 1) } }
         }
         if (item.text.isNotEmpty()) Held(listOfNotNull(
             Choice("Copy", "doc.on.doc") { context.copy(item.text) },
-            if (at == null) null else Choice("Edit as New Message", "arrow.uturn.forward") { says.again(item.text) },
+            if (at == null) null else Choice("Edit as New Message", "arrow.uturn.forward") { says.again(untagged(item.text, item.images.size)) },
         ), Modifier.background(Ink.bubble, Notched())) {
             // A message from an agent (`final send`) reads under its name, which opens its chat, as on the Mac.
             val from = saidFrom(item.text)

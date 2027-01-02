@@ -32,6 +32,34 @@ Your chats are kept at once
   if the computer went off right then. It is written at once now, and a save takes less time.
 - A list of chats that cannot be read says so, on the phone too, and is never shown as empty.
 
+Pictures in a message
+
+- A picture you paste, drop or pick leaves "[Image 1]" in your words, at the caret, and its thumbnail bears the number, so
+  you can write "make [Image 1] look like [Image 2]" and the agent knows which is which. Take a picture out and the others
+  are numbered anew. It is so on the phones and in the terminal too.
+- In the window a click on the tag in a message you sent opens its picture.
+
+Every worktree
+
+- The list under the branch has every worktree of the repository, wherever it lies and whatever made it, on this Mac and
+  on your other machines, those on no branch too. Two whose folders have one name show as much of the path as tells
+  them apart. On phones as well.
+- A chat in such a worktree is under its project everywhere, also once the worktree is gone: Continue goes on in the
+  project's folder.
+- A project opened through a link and the same folder opened by its own path are one project, by the name you opened it
+  by first, with all its worktrees.
+- The worktrees of a bare repository are one project: the worktree on its main branch, else the first.
+- Archiving a chat takes away only a worktree that Final made.
+
+What all your machines used
+
+- Usage… in the settings counts the chats of every machine as one, or of one you pick, by model, project or machine. A
+  machine that cannot be asked now is named as left out, and none is started for it. Days are your own, whatever a
+  machine's time zone.
+- Dollars are reckoned for every model of every CLI from the makers' list prices, or shown for none: then the page says
+  which model has no price. It is what the use would cost by API key, not what you paid.
+- The bars of 30 days are all drawn: the last days were missing.
+
 On iPhone, iPad and Android
 
 - What comes in a chat lifts the rows over it smoothly, where each step and reply threw the chat up in one frame.
@@ -39,6 +67,7 @@ On iPhone, iPad and Android
 - Steps, thoughts and subagents open from the line you tapped, which stays under your finger, and turn back from where
   they are.
 - A question keeps its card while your answer is on its way, on iPhone and iPad.
+- A search of the chats that finds nothing says so.
 - Chats move to their place in the list as they are archived, restored or used.
 - The first screen is one sentence and one button: any Mac or Linux machine with SSH will do. Later machines are added
   by the + over the list.

@@ -116,3 +116,42 @@ public struct Recent<V> {
         while order.count > most { held[order.removeFirst()] = nil }
     }
 }
+
+/// `text` with the tag of its `k`-th picture, `[Image k]`, numbered `to[k - 1]`, or taken out where that is 0, a space
+/// after it too where one is before (`retold` in server/chats/images.blood). One past `to` is only words.
+public func retold(_ text: String, _ to: [Int]) -> String {
+    let parts = text.components(separatedBy: "[Image ")
+    var out = parts[0]
+    for p in parts.dropFirst() {
+        guard let end = p.firstIndex(of: "]"), let k = Int(p[..<end]), k > 0, k <= to.count else { out += "[Image " + p; continue }
+        var rest = p[p.index(after: end)...]
+        if to[k - 1] > 0 { out += "[Image \(to[k - 1])]" }
+        else if rest.first == " ", out.last.map({ $0 == " " || $0 == "\n" }) ?? true { rest = rest.dropFirst() }
+        out += rest
+    }
+    return out
+}
+
+/// `text` without the tags of the `n` pictures sent with it, for where they do not go along.
+public func untagged(_ text: String, _ n: Int) -> String { retold(text, Array(repeating: 0, count: n)) }
+
+extension Kept.Draft {
+    /// Takes in the pictures at `paths` and gives their tags to put between `before` and `after`, each a word of its own.
+    public mutating func attach(_ paths: [String], before: String, after: String) -> String {
+        let tags = paths.indices.map { "[Image \(images.count + $0 + 1)]" }.joined(separator: " ")
+        images += paths
+        return (before.last.map { !$0.isWhitespace } ?? false ? " " : "") + tags + (after.first?.isWhitespace ?? false ? "" : " ")
+    }
+
+    /// Takes out picture `k` with its tag, the later ones numbered down.
+    public mutating func detach(_ k: Int) {
+        text = retold(text, images.indices.map { $0 < k ? $0 + 1 : $0 == k ? 0 : $0 })
+        images.remove(at: k)
+    }
+
+    /// The draft once message `q` is taken back into it, ahead of what is there, each tag numbered as its picture is now.
+    public func behind(_ q: Item) -> Kept.Draft {
+        let mine = retold(text, images.indices.map { q.images.count + $0 + 1 })
+        return Kept.Draft(text: mine.isEmpty ? q.text : q.text + "\n\n" + mine, images: q.images + images, pastes: pastes)
+    }
+}
