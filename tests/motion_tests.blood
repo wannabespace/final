@@ -19,11 +19,16 @@ priv fn motion_turn(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut a: App, mut now
         a.drew_view = a.transcript
     }
     let _ = a.paged.frame(shown.to_i64(), now, ROOM)
+    let press = a.pressed
+    a.pressed = .None
+    let _ = a.root.frame(mut w, prim.FrameIn { now, press, still: a.still, own: [transcript_id(g, id), threads_id()] }, [], draft_id(a))
+    a.root.by_key = false
     let _ = a.take_sizes()
     let _ = a.notice(now)
     a.pin_next(mut w, transcript_id(g, id))
     w.invalidate()
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, |a, mut v| draw(Win.Main, a, mut v))
+    let _ = a.unfold_frame(now, now + MS8)
 }
 
 /// A window at rest over a chat of some turns, and a dozen chats more in the list.
@@ -171,4 +176,110 @@ test "a question's page turned back half way goes on from where it is; one a key
     a.root.by_key = true
     a.answer("SQLite")
     assert !a.paged.moving() && a.paged.at(now, ROOM) == PAGE
+}
+
+/// How far what is under the last message of `motion_open`'s chat has come down.
+priv fn foot_y(w: ui.Scene<Msg>, a: App) -> f32 {
+    let col = w.rect_of(transcript_id(a.tiles.focus, a.chats[0].id).child("center").child("column")) ?? ui.Rect.zero()
+    col.y + col.h
+}
+
+test "what is opened by hand pushes what is under it, all the way and back, and turned round it goes on" {
+    // The last turn of `motion_open`: a message, a thought, four calls, a reply.
+    let n = long_app(4).chats[0].items.len()
+    let long = std.text.join(["line $k" for k in 0..30u64], "\n")
+    for (ix, run) in [(n - 7, false), (n - 6, true), (n - 6, false), (n - 4, false)] {
+        let (a, w, sh, now) = motion_open()
+        if ix == n - 7 { a.chats[0].items[ix].text = long.clone() }
+        if !run && ix != n - 7 { a.chats[0].toggle_group(n - 6) }
+        for _ in 0..6u64 { motion_turn(mut w, mut sh, mut a, mut now, 100) }
+        let shut = foot_y(w, a)
+        let msg = if run { Msg.ToggleGroup { ix } } else { Msg.Toggle { ix } }
+        act(mut a, msg.clone())
+        let was = shut
+        let went: f32 = 0.0
+        for _ in 0..60u64 {
+            motion_turn(mut w, mut sh, mut a, mut now, 8)
+            let y = foot_y(w, a)
+            // No frame is a leap: an eighth of the way at most.
+            assert y - was >= -0.1
+            went = std.f32.max(went, y - was)
+            was = y
+        }
+        let open = was
+        assert open - shut > 20.0 && went < (open - shut) / 7.0 && a.unfolds.is_empty()
+        // Shut, and opened again in the middle: on from there, slowing before it turns.
+        act(mut a, msg.clone())
+        for f in 0..70u64 {
+            if f == 8 { act(mut a, msg.clone()) }
+            motion_turn(mut w, mut sh, mut a, mut now, 8)
+            let y = foot_y(w, a)
+            assert std.f32.abs(y - was) <= (open - shut) / 7.0
+            if f == 9 { assert y <= was }
+            was = y
+        }
+        assert std.f32.abs(was - open) < 0.5
+        // By a key, and with Reduce Motion, it is there at once.
+        for still in [false, true] {
+            a.still = still
+            a.root.by_key = !still
+            act(mut a, msg.clone())
+            assert a.unfolds.is_empty()
+            a.root.by_key = false
+            a.still = false
+            act(mut a, msg.clone())
+            for _ in 0..60u64 { motion_turn(mut w, mut sh, mut a, mut now, 8) }
+        }
+    }
+}
+
+test "a group closed gives its room to the one beside it, whose words go there with it and never past it" {
+    let (a, w, sh, now) = motion_open()
+    // As after a click: what the dock hears of a key is there at once.
+    a.pressed = .Some((1, false))
+    motion_turn(mut w, mut sh, mut a, mut now, 8)
+    act(mut a, Msg.OpenSide { ix: 3 })
+    for _ in 0..12u64 { motion_turn(mut w, mut sh, mut a, mut now, 100) }
+    let id = transcript_id(1, "long")
+    let from = (w.rect_of(id.child("center").child("column")) ?? ui.Rect.zero()).x
+    a.pressed = .Some((1, false))
+    motion_turn(mut w, mut sh, mut a, mut now, 8)
+    act(mut a, Msg.CloseGroup { group: a.tiles.focus })
+    let was = from
+    let ways: u64 = 0
+    for _ in 0..50u64 {
+        motion_turn(mut w, mut sh, mut a, mut now, 8)
+        let x = (w.rect_of(id.child("center").child("column")) ?? ui.Rect.zero()).x
+        assert x >= was && x - was < 20.0
+        if x > was { ways += 1 }
+        was = x
+    }
+    assert was > from + 50.0 && ways > 10
+}
+priv fn said_x(w: ui.Scene<Msg>, words: str) -> Option<f32> {
+    let fb = testing.frame(w)
+    for r in fb.runs {
+        let t = std.text.from_utf8_lossy(w.slab.v.decl.bytes[r.byte_off.to_u64()..r.byte_off.to_u64() + r.byte_len.to_u64()])
+        if t == words { return .Some(r.rect.to_array()[0] + r.shift.to_array()[0]) }
+    }
+    .None
+}
+
+test "a question's page turned back half way goes on from where it is, in the words it paints" {
+    let (a, w, sh, now) = motion_open()
+    a.chats[0].items.push(Item { kind: .Assistant, text: "Two things.\n\nWhich database should I use?\n\n1. SQLite\n2. Postgres\n\nHow should users sign in?\n\n1. Sessions\n2. JWT", done: true })
+    a.chats[0].asks_as = question_of(a.chats[0].items[a.chats[0].items.len() - 1].text)
+    let _ = a.note_answers()
+    for _ in 0..12u64 { motion_turn(mut w, mut sh, mut a, mut now, 100) }
+    let rest = said_x(w, "Which database should I use?") ?? { assert false; return }
+    act(mut a, Msg.Answer { text: a.choices[0].clone() })
+    let was: Option<f32> = .None
+    for f in 0..60u64 {
+        if f == 7 { act(mut a, Msg.AnswerBack) }
+        motion_turn(mut w, mut sh, mut a, mut now, 8)
+        let x = said_x(w, "Which database should I use?")
+        if was is .Some(o) && x is .Some(n) { assert std.f32.abs(n - o) < 6.0 }
+        was = x
+    }
+    assert was == .Some(rest)
 }
