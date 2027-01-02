@@ -126,6 +126,7 @@ Small things
 - A device's long name is cut between words, and counts letters: one in Cyrillic is no longer cut at half.
 - What moves no longer jumps: a message you send lifts the chat and comes to rest, a working turn grows without a hitch,
   the sidebar's rows close to the end, and a question's page turned back half way goes back from where it is.
+- A command shown while it is written no longer has an "r" where a line ends the Windows way, and an emoji in it is whole.
 
 ## 0.2.0 (2026-12-31)
 
