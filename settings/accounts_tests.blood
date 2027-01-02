@@ -289,3 +289,44 @@ test "the settings are this Mac's in a window on another machine: its sign-ins a
     assert !a.signed_in(1, Agent.Claude, "3", claudes(["", "one@example.com", "2", "two@example.com", "3", "new@example.com"]))
     assert a.accounts.len() == 3 && a.account_next("", Agent.Claude) == "3" && a.accounts_on("ssh://mini", Agent.Claude).len() == 1
 }
+
+/// A scratch home where Claude Code is signed in as `own` and, with one given, as `two`.
+priv fn signed_home(own: str, two: str) needs { std.sys.Fs, std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("HOME", "/h")
+    let made = try {
+        std.sys.Fs.make_dir_all("/h/.final/accounts/claude/2")?
+        std.sys.write_text("/h/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"$own\"}}")?
+        std.sys.write_text("/h/.final/accounts/claude/2/.claude.json", if two.is_empty() { "{}" } else { "{\"oauthAccount\":{\"emailAddress\":\"$two\"}}" })?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert made
+}
+
+test "a sign-in changed by hand in a terminal is seen and told, and nobody gets another's limits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000))
+        signed_home("one@example.com", "two@example.com")
+        let s = Server {}
+        s.clients.push(Client { fd: -1, accounts: true, limits: true })
+        s.watch_accounts("/h")
+        let now = std.time.wall_ns()
+        for via in ["", "2"] { let _ = s.take_limit(Agent.Claude, "rejected", "five_hour", now + 3600000000000, 100, now, via) }
+        s.at_limit = [AtLimit { key: "claude|2", until: now + 3600000000000 }]
+        s.clients[0].outbox.clear()
+        s.watch_accounts("/h")
+        assert s.clients[0].outbox.is_empty() && s.limits.len() == 2
+        // "2" signs in as somebody else: the first's stay.
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        signed_home("one@example.com", "three@example.com")
+        s.people_at = "before"
+        s.watch_accounts("/h")
+        let said = std.text.from_utf8_lossy(s.clients[0].outbox.view_of())
+        assert said.contains("three@example.com") && said.contains("limits\t\"claude\"\t\"2\"\t\"unknown\"") && !said.contains("limits\t\"claude\"\t\"\"")
+        assert [l.via.clone() for l in s.limits] == [""] && s.at_limit.is_empty() && s.relimit
+        // Signed out, it is gone from the list, and the window with it.
+        signed_home("one@example.com", "")
+        s.people_at = "before"
+        s.watch_accounts("/h")
+        assert (s.people.clone() ?? []).len() == 1
+    }
+}
