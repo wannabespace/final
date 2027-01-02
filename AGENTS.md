@@ -6,6 +6,7 @@ Everything is in English. `docs/MAP.md` says where things are.
 
 ## Decisions
 
+- Above all: the least code and the least outward API. A new command, flag, field or public name has to earn its place; first delete, then reuse what Blood or MarrowKit has, then write.
 - [Freehand](https://github.com/microsoft/FreeHand): the model gets a shell, its own memory and a meter, and decides the rest. No other tools, skills, hooks or approval prompts. Final tells it facts, never rules.
 - Every CLI is a dumb API: Final decides, once for all of them. What a CLI adds is turned off by flags, environment or protocol, never in its own config.
 - When torn, do less. Left out on purpose: tabs, a diff viewer, tooltips, a switch for analytics.
