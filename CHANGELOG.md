@@ -39,6 +39,7 @@ On iPhone, iPad and Android
 - Steps, thoughts and subagents open from the line you tapped, which stays under your finger, and turn back from where
   they are.
 - A question keeps its card while your answer is on its way, on iPhone and iPad.
+- A search of the chats that finds nothing says so.
 - Chats move to their place in the list as they are archived, restored or used.
 - The first screen is one sentence and one button: any Mac or Linux machine with SSH will do. Later machines are added
   by the + over the list.

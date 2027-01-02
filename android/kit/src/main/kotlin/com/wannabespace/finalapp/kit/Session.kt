@@ -270,7 +270,7 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
 
     /** What the server found for the search [hitsFor] in transcripts this device does not hold
      *  ("found"): the chats' ids. */
-    private var hitsFor = ""
+    private var hitsFor: String by watched<String>("")
     private var hits: List<String> by watched<List<String>>(emptyList())
 
     /** The line each was found in, for the search [linesFor] ("lines"). */
@@ -701,6 +701,11 @@ class Project(val machine: Machine, val path: String, private val scope: Corouti
         if (f.isEmpty() || containsFolded(c.title, f)) return ""
         return if (c.whole && c.earlier == 0) c.said(Wanted(f)) else if (linesFor == f) hitLines[c.id] ?: "" else ""
     }
+
+    /** Whether chats the search [find] asks for may still come (App.still_finding): the list is not in, or the
+     *  server has not answered for those this device does not hold whole. A link that failed brings none. */
+    fun looking(find: String): Boolean =
+        state !is LinkState.Failed && (!ready || hitsFor != find.trim() && chats.any { !it.whole || it.earlier > 0 })
 
     /** The search typed: the server is asked what its transcripts hold ("find") when some chat here is
      *  not held whole. */
