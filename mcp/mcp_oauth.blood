@@ -47,26 +47,12 @@ pub fn mcp_wants(store: str, s: McpServer, had: Option<McpToken>, scope: str) ne
 }
 
 /// The scopes of `a`, then those of `b` it has not.
-pub fn joined_scopes(a: str, b: str) -> str {
-    let out: Vec<str> = []
-    for x in "$a $b".split(" ") { if !x.is_empty() && !out.contains(x) { out.push(x.clone()) } }
-    std.text.join(out, " ")
-}
+pub fn joined_scopes(a: str, b: str) -> str { mcp.oauth.merge_scopes(.Some(a.clone()), b) ?? "" }
 
-/// Parameter `key` of a `WWW-Authenticate` header; "" when it has none.
-pub fn challenge(header: str, key: str) -> str {
-    let bytes: [u8] = header
-    let from: u64 = 0
-    loop {
-        let k = header[from..header.len()].find("$key=") ?? break
-        let at = from + k
-        from = at + key.len() + 1
-        if at > 0 && (std.text.is_ascii_alpha(bytes[at - 1]) || bytes[at - 1] == '_' || bytes[at - 1] == '-') { continue }
-        let rest = header[from..header.len()].clone()
-        if !rest.starts_with("\"") { return rest.split(",")[0].split(" ")[0].clone() }
-        return (rest[1..rest.len()].clone()).split("\"")[0].clone()
-    }
-    ""
+/// What a `WWW-Authenticate` header asks of a sign-in; nothing when it does not read, and then it is looked for.
+pub fn challenge(header: str) -> mcp.oauth.BearerChallenge {
+    let all = try { mcp.oauth.parse_www_authenticate(header)? } catch { mcp.oauth.Error { .. } => [] }
+    all.get_cloned(0) ?? mcp.oauth.BearerChallenge {}
 }
 
 /// `pairs` as a form's body.
@@ -75,9 +61,7 @@ pub fn form(pairs: Vec<(str, str)>) -> str {
     for (k, v) in pairs {
         if v.is_empty() { continue }
         if !out.is_empty() { out.push("&") }
-        std.url.encode_component(mut out, k)
-        out.push("=")
-        std.url.encode_component(mut out, v)
+        std.url.push_query(mut out, k, v, .Percent)
     }
     out
 }
@@ -88,23 +72,6 @@ priv fn meta(url: str, s: McpServer, public: bool, until: i64) -> Option<std.jso
     let said = http_ask(HttpAsk { url: url.clone(), headers: [("Accept", "application/json")], at }, 0, until)?
     if said.status != 200 { return .None }
     jread(said.body)
-}
-
-/// Where a well-known document `name` of `url` is: with its path after the name, and at its root.
-pub fn well_known(url: str, name: str) -> Vec<str> {
-    let u = try { std.url.parse(url)? } catch { std.Malformed { .. } => return [] }
-    let path = if u.path.ends_with("/") { u.path[0..u.path.len() - 1].clone() } else { u.path.clone() }
-    let root = "${u.origin()}/.well-known/$name"
-    if path.is_empty() { [root] } else { ["$root$path", root] }
-}
-
-/// Where the document of issuer `url` may be, in the order the protocol asks for them.
-pub fn issuer_documents(url: str) -> Vec<str> {
-    let u = try { std.url.parse(url)? } catch { std.Malformed { .. } => return [] }
-    let path = if u.path.ends_with("/") { u.path[0..u.path.len() - 1].clone() } else { u.path.clone() }
-    let o = u.origin()
-    if path.is_empty() { return ["$o/.well-known/oauth-authorization-server", "$o/.well-known/openid-configuration"] }
-    ["$o/.well-known/oauth-authorization-server$path", "$o/.well-known/openid-configuration$path", "$o$path/.well-known/openid-configuration"]
 }
 
 /// Who signs a server in, as their document says it.
@@ -131,15 +98,15 @@ pub fn mcp_resource(url: str) -> str { if url.ends_with("/") && !url[0..url.len(
 /// as where the browser comes back to, and says where the browser is to go.
 pub fn sign_on(s: McpServer, asks: str, wants: str, back: str, until: i64) -> SignOn needs { std.sys.Host } fails { McpFail } {
     let public = on_internet(s.url)
-    let named = challenge(asks, "resource_metadata")
+    let asked = challenge(asks)
     let resource = mcp_resource(s.url)
     let doc: Option<std.json.Value> = .None
-    let places: Vec<str> = if named.is_empty() { well_known(s.url, "oauth-protected-resource") } else { [named] }
+    let places: Vec<str> = if asked.resource_metadata is .Some(named) { [named.clone()] } else { try { mcp.oauth.protected_resource_metadata_urls(s.url)? } catch { mcp.oauth.Error { .. } => [] } }
     for url in places {
         doc = meta(url, s, public, until)?
         if doc is .Some(_) { break }
     }
-    let scope = challenge(asks, "scope")
+    let scope = asked.scope ?? ""
     let who = ""
     if doc is .Some(d) {
         // Its document speaks for this address, or for one this is under; nothing else of it is taken.
@@ -156,7 +123,9 @@ pub fn sign_on(s: McpServer, asks: str, wants: str, back: str, until: i64) -> Si
     }
     let i: Option<Issuer> = .None
     let why = "it wants a sign-in and does not say where"
-    for url in issuer_documents(who) {
+    // Said of who signs it in, not of a document of theirs: one that may not be asked has none to ask.
+    let _ = mcp_guard(who, s.url, public)?
+    for url in try { mcp.oauth.auth_server_metadata_urls(who)? } catch { mcp.oauth.Error { .. } => [] } {
         let d = meta(url, s, public, until)? ?? continue
         let (read, wrong) = read_issuer(d, who)
         // An origin alone is written with and without its last slash.
@@ -183,15 +152,8 @@ pub fn sign_on(s: McpServer, asks: str, wants: str, back: str, until: i64) -> Si
 priv fn made_known(mut on: SignOn, s: McpServer, until: i64) needs { std.sys.Host } fails { McpFail } {
     if on.issuer.register.is_empty() { fail McpFail { why: .Refused, text: "${on.issuer.name} does not know Final and takes no one new: make a client there and add the server again with --client <id>" } }
     let at = mcp_guard(on.issuer.register, s.url, on.public)?
-    let words = jobject([
-        ("client_name", jtext("Final")),
-        ("application_type", jtext("native")),
-        ("redirect_uris", jwords([on.back.clone()])),
-        ("grant_types", jwords(["authorization_code", "refresh_token"])),
-        ("response_types", jwords(["code"])),
-        ("token_endpoint_auth_method", jtext("none")),
-    ])
-    let said = http_ask(HttpAsk { url: on.issuer.register.clone(), method: "POST", headers: [("Accept", "application/json"), ("Content-Type", "application/json")], body: "$words", at }, 0, until)?
+    let words = try { mcp.oauth.encode_dcr_request(mcp.oauth.DcrRequest { client_name: "Final", redirect_uris: [on.back.clone()] })? } catch { mcp.oauth.Error { message, .. } => fail McpFail { why: .Refused, text: message } }
+    let said = http_ask(HttpAsk { url: on.issuer.register.clone(), method: "POST", headers: [("Accept", "application/json"), ("Content-Type", "application/json")], body: words, at }, 0, until)?
     let v = jread(said.body) ?? std.json.Value.Null
     on.client = jstr(v, "client_id")
     on.secret = jstr(v, "client_secret")
@@ -251,11 +213,7 @@ priv fn traded(was: McpToken, pairs: Vec<(str, str)>, s: McpServer, public: bool
     let headers: Vec<(str, str)> = [("Accept", "application/json"), ("Content-Type", "application/x-www-form-urlencoded")]
     let all = pairs.clone()
     if !was.secret.is_empty() && was.basic {
-        let id = ""
-        std.url.encode_form(mut id, was.client)
-        id.push(":")
-        std.url.encode_form(mut id, was.secret)
-        headers.push(("Authorization", "Basic ${std.enc.base64_str(id, std.enc.Base64.Standard)}"))
+        headers.push(("Authorization", try { mcp.oauth.encode_basic_auth_header(was.client, was.secret)? } catch { mcp.oauth.Error { message, .. } => fail McpFail { why: .Refused, text: message } }))
     } else {
         all.push(("client_id", was.client.clone()))
         all.push(("client_secret", was.secret.clone()))
